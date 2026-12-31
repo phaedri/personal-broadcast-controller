@@ -24,9 +24,14 @@
 #include <commctrl.h>
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #include "settings.h"
+#ifdef PBC_STORE
+#include <winrt/Windows.ApplicationModel.h>
+#else
 #include "startup.h"
 #include "updates.h"
-bool updateEligible=false, confirmedExit=false;
+bool updateEligible=false;
+#endif
+bool confirmedExit=false;
 
 using namespace winrt;
 using namespace winrt::Windows::Graphics::Capture;
@@ -446,12 +451,14 @@ HMENU CreateTrayMenu() {
     if(!swapchain || (holding && !hasResumeSource)) flags|=MF_GRAYED;
     AppendMenuW(menu,flags,118,swapchain && holding && !hasResumeSource ? L"Holding screen (no source to resume)" : L"Holding screen");
     AppendMenuW(menu,MF_STRING,101,swapchain ? L"Stop output" : L"Start output");
+#ifndef PBC_STORE
     if(updateEligible) {
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         AppendMenuW(menu,MF_STRING|(preferences.autoUpdate ? MF_CHECKED : 0),120,L"Automatically update on exit");
         AppendMenuW(menu,MF_STRING|(updates::busy ? MF_GRAYED : 0),121,updates::ready ? L"Update ready · install on exit" : L"Check for updates");
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     }
+#endif
     AppendMenuW(menu,MF_STRING,105,L"Exit");
     return menu;
 }
@@ -606,11 +613,52 @@ void ChooseHoldingImage(bool clear=false) {
     if(holding && swapchain) PresentHolding();
     SavePreferences(); UpdateTray();
 }
+#ifdef PBC_STORE
+bool startupBusy=false;
+// Called on the panel STA. WinRT resumes here after each asynchronous operation.
+fire_and_forget StoreStartup(int request=-1) {
+    using namespace winrt::Windows::ApplicationModel;
+    if(startupBusy || isolated || !uiReady) co_return;
+    startupBusy=true;
+    EnableWindow(launchBox,FALSE);
+    try {
+        auto task=co_await StartupTask::GetAsync(L"PbcStartup");
+        if(!IsWindow(panel)) co_return;
+        auto state=task.State();
+        if(request==1 && state==StartupTaskState::Disabled)
+            state=co_await task.RequestEnableAsync();
+        else if(request==0 && state==StartupTaskState::Enabled) {
+            task.Disable(); state=task.State();
+        }
+        if(!IsWindow(panel)) co_return;
+        bool enabled=state==StartupTaskState::Enabled || state==StartupTaskState::EnabledByPolicy;
+        bool canChange=state==StartupTaskState::Enabled || state==StartupTaskState::Disabled;
+        preferences.launchWithWindows=enabled;
+        SendMessageW(launchBox,BM_SETCHECK,enabled ? BST_CHECKED : BST_UNCHECKED,0);
+        SetWindowTextW(launchBox,canChange ? L"Launch with Windows" :
+            state==StartupTaskState::DisabledByUser ? L"Disabled in Windows Settings > Startup" : L"Windows startup managed by policy");
+        EnableWindow(launchBox,canChange);
+        if(request>=0) {
+            if(enabled==(request==1)) SavePreferences();
+            else SetWindowTextW(preferenceLabel,L"Startup unchanged. Check Windows Settings > Apps > Startup.");
+        }
+    } catch(...) {
+        if(IsWindow(panel)) {
+            SendMessageW(launchBox,BM_SETCHECK,BST_UNCHECKED,0);
+            SetWindowTextW(launchBox,L"Windows startup unavailable");
+        }
+    }
+    startupBusy=false;
+}
+#endif
 void ChangePreference(int id) {
     if(!uiReady) return;
     if(id==110) preferences.autoBroadcast=SendMessageW(autoBox,BM_GETCHECK,0,0)==BST_CHECKED;
     if(id==114) {
         bool enabled=SendMessageW(launchBox,BM_GETCHECK,0,0)==BST_CHECKED;
+#ifdef PBC_STORE
+        StoreStartup(enabled ? 1 : 0);
+#else
         auto previous=RegisteredStartup(); bool old=preferences.launchWithWindows;
         try {
             if(!isolated) SetStartupRegistration(enabled ? StartupCommand(ExecutablePath()) : L"");
@@ -623,6 +671,7 @@ void ChangePreference(int id) {
             preferences.launchWithWindows=old; SendMessageW(launchBox,BM_SETCHECK,old ? BST_CHECKED : BST_UNCHECKED,0);
             SetWindowTextW(preferenceLabel,(L"Startup preference not saved: "+std::wstring(error.message())).c_str());
         }
+#endif
         return;
     }
     if(id==115) preferences.startInTray=SendMessageW(trayBox,BM_GETCHECK,0,0)==BST_CHECKED;
@@ -650,6 +699,9 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(msg==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         }
         if(hwnd==panel) switch(msg) {
+#ifdef PBC_STORE
+        case WM_ACTIVATE: if(LOWORD(wp)!=WA_INACTIVE) StoreStartup(); break;
+#endif
         case WM_CTLCOLORSTATIC: {
             auto dc=reinterpret_cast<HDC>(wp); SetBkMode(dc,TRANSPARENT);
             SetTextColor(dc,reinterpret_cast<HWND>(lp)==preferenceLabel && saveFlash ? RGB(0,125,85) :
@@ -694,6 +746,7 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             case 103: Hold(); break;
             case 104: Refresh(); break;
             case 105: if(ConfirmExit()) { confirmedExit=true; DestroyWindow(panel); } break;
+#ifndef PBC_STORE
             case 120:
                 if(updateEligible) {
                     preferences.autoUpdate=!preferences.autoUpdate;
@@ -703,11 +756,13 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 }
                 break;
             case 121: if(updateEligible) updates::check(panel,true); break;
+#endif
             case 116: ChooseHoldingImage(); break;
             case 117: ChooseHoldingImage(true); break;
             case 118: ToggleHolding(); break;
             case 119: ShowWindow(panel,trayAdded ? SW_HIDE : SW_MINIMIZE); break;
             } return 0;
+#ifndef PBC_STORE
         case updates::message:
             if(wp==2) {
                 updates::ready=preferences.autoUpdate || (lp && MessageBoxW(panel,L"Install the verified update when you exit PBC?",
@@ -718,8 +773,11 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 wp==1 ? L"You have the latest version." : L"Could not download or verify the update. Please try again later.",
                 L"PBC updates",MB_OK|MB_ICONINFORMATION);
             return 0;
+#endif
         case WM_TIMER:
+#ifndef PBC_STORE
             if(wp==4) { if(updateEligible && preferences.autoUpdate) updates::check(panel,false); return 0; }
+#endif
             if(wp==3) { StartupTick(); return 0; }
             if(wp==2) { saveFlash=false; KillTimer(panel,2); InvalidateRect(preferenceLabel,nullptr,TRUE); }
             else Tick(); return 0;
@@ -798,7 +856,9 @@ void SettingsTest() {
     store.writable=true; std::ofstream(store.path)<<"{\"version\":1,\"cursorMode\":99,\"hotkey\":-1,\"framing\":0.5}";
     actual=store.Load(); Require(actual.cursorMode==0 && actual.hotkey==VK_F12 && actual.framing==0,L"Invalid choices were not defaulted.");
     Require(!actual.launchWithWindows && !actual.startInTray && actual.holdingImage.empty(),L"Older settings did not use safe defaults for new options.");
+#ifndef PBC_STORE
     Require(StartupCommand(L"C:\\My Apps\\PBC.exe")==L"\"C:\\My Apps\\PBC.exe\" --windows-startup",L"Startup command was not quoted correctly.");
+#endif
     preferences=expected; preferences.autoBroadcast=true;
     auto monitor=reinterpret_cast<HMONITOR>(static_cast<INT_PTR>(1));
     auto window=reinterpret_cast<HWND>(static_cast<INT_PTR>(2));
@@ -820,6 +880,7 @@ void SettingsTest() {
     Require(store.Save(Preferences{}),L"Could not reset test fixture.");
     std::ofstream("settings-test.txt")<<"PASS: JSON round-trip, atomic replacement, Unicode, corrupt backup, future-version preservation, value validation, startup opt-in and unique matching, missing/ambiguous/primary/self-output rejection.\n";
 }
+#ifndef PBC_STORE
 void StartupRegistrationTest() {
     auto key=L"Software\\PersonalBroadcastController\\TestStartup-"+std::to_wstring(GetCurrentProcessId());
     try {
@@ -833,6 +894,7 @@ void StartupRegistrationTest() {
         std::ofstream("startup-test.txt")<<"PASS: quoted startup registration and removal using an isolated non-startup registry key; no real Run entry changed.\n";
     } catch(...) { RegDeleteKeyW(HKEY_CURRENT_USER,key.c_str()); throw; }
 }
+#endif
 void SmokeTest(HINSTANCE instance) {
     std::ofstream("test-progress.txt") << "Starting capture checks\n";
     KillTimer(panel,1);
@@ -983,6 +1045,7 @@ void SmokeTest(HINSTANCE instance) {
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
     init_apartment(apartment_type::single_threaded);
+#ifndef PBC_STORE
     if(std::wstring(command)==L"--update-test" || std::wstring(command)==L"--feed-test") {
         try {
             bool online=std::wstring(command)==L"--feed-test";
@@ -1005,6 +1068,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             return 2;
         } catch(...) { return 1; }
     }
+#endif
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     isolated=std::wstring(command)==L"--smoke-test" || std::wstring(command)==L"--self-test" || std::wstring(command)==L"--settings-test" || std::wstring(command)==L"--startup-test" || std::wstring(command)==L"--tray-test" || std::wstring(command)==L"--inspect-ui";
     winrt::handle instanceLock;
@@ -1016,9 +1080,16 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         }
     }
     try {
+#ifndef PBC_STORE
         if(std::wstring(command)==L"--startup-test") { StartupRegistrationTest(); return 0; }
+#endif
         if(std::wstring(command)==L"--settings-test") { SettingsTest(); return 0; }
-        if(!isolated) { preferenceStore.path=PreferenceStore::DefaultPath(); preferences=preferenceStore.Load(); preferences.launchWithWindows=!RegisteredStartup().empty(); }
+        if(!isolated) {
+            preferenceStore.path=PreferenceStore::DefaultPath(); preferences=preferenceStore.Load();
+#ifndef PBC_STORE
+            preferences.launchWithWindows=!RegisteredStartup().empty();
+#endif
+        }
         if(std::wstring(command)==L"--tray-test") preferences.startInTray=true;
         if(!GraphicsCaptureSession::IsSupported()) throw hresult_error(E_FAIL,L"Windows Graphics Capture is unavailable.");
         InitGraphics();
@@ -1130,17 +1201,23 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         }
         if(!isolated) {
             BeginStartup();
+#ifdef PBC_STORE
+            StoreStartup();
+#else
             updateEligible=updates::installed();
             if(updateEligible) {
                 SetTimer(panel,4,3600000,nullptr);
                 if(preferences.autoUpdate) updates::check(panel,false);
             }
+#endif
         }
         MSG msg; while(GetMessageW(&msg,nullptr,0,0)>0) { if(!IsDialogMessageW(panel,&msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); } }
+#ifndef PBC_STORE
         if(confirmedExit && updateEligible && (preferences.autoUpdate || updates::ready)) {
             instanceLock.close();
             updates::apply();
         }
+#endif
         return 0;
     } catch(hresult_error const& e) {
         if(std::wstring(command)==L"--tray-test") { std::ofstream("tray-test.txt")<<"FAIL: "<<to_string(e.message()); if(IsWindow(panel)) DestroyWindow(panel); return 1; }

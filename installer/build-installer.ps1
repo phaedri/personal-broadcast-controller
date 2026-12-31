@@ -8,7 +8,7 @@ if (-not (Test-Path -LiteralPath $CompilerPath)) {
 $appVersion = (Get-Content -LiteralPath (Join-Path $projectRoot 'VERSION') -Raw).Trim()
 if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'VERSION must contain major.minor.patch.' }
 $buildDir = Join-Path $projectRoot 'build\package-app'
-& cmake -S $projectRoot -B $buildDir -G 'Visual Studio 17 2022' -A x64 "-DPBC_VERSION=$appVersion"
+& cmake -S $projectRoot -B $buildDir -G 'Visual Studio 17 2022' -A x64 "-DPBC_VERSION=$appVersion" -DPBC_STORE=OFF
 if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 & cmake --build $buildDir --config Release
 if ($LASTEXITCODE -ne 0) { throw 'Application build failed.' }
@@ -21,6 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 $portableDir = Join-Path $dist "PersonalBroadcastController-$appVersion-portable"
 New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
 Copy-Item -LiteralPath $appExe -Destination (Join-Path $portableDir 'PersonalBroadcastController.exe')
+Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $portableDir
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PORTABLE-START-HERE.txt') -Destination (Join-Path $portableDir 'START-HERE.txt')
 Compress-Archive -LiteralPath $portableDir -DestinationPath (Join-Path $dist "PersonalBroadcastController-$appVersion-Portable-x64.zip") -Force
 $installer = Join-Path $dist "PersonalBroadcastController-$appVersion-Setup-x64.exe"

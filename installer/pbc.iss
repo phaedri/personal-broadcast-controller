@@ -60,6 +60,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "PersonalBroadcastController.exe"; Flags: ignoreversion
 Source: "START-HERE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\PersonalBroadcastController.exe"; WorkingDir: "{app}"

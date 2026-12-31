@@ -28,6 +28,21 @@ cmake --build build/local --config Release
 
 See [packaging instructions](installer/README.md) for the optional Inno Setup installer. No signing credentials are required to compile PBC. The public key in src/update-key.h verifies official releases. Forks should use their own update location and key or disable updates.
 
+## Microsoft Store build
+
+Run `./store/build-msix.ps1` in PowerShell to make an unsigned local preview with the Windows SDK. It uses a test identity and cannot be installed as a trusted Store release. For submission use `./store/build-msix.ps1 -IdentityFile store/identity.local.json` with the values from Partner Center's Product identity page and the reserved display name.
+
+```json
+{
+  "Name": "Package/Identity/Name",
+  "Publisher": "Package/Identity/Publisher",
+  "PublisherDisplayName": "Package/Properties/PublisherDisplayName",
+  "DisplayName": "Personal Broadcast Controller"
+}
+```
+
+The Store build runs as a full-trust desktop app for Win32 window enumeration, graphics capture, tray controls, global hotkeys and the HDMI presentation window. Windows manages startup through an opt-in packaged task. Store updates replace the direct updater. Package-local settings start fresh. Turn off Launch with Windows in the old copy and exit it before switching editions. Only one copy can run at a time.
+
 ## Privacy
 
 Capture frames stay on the PC and are rendered to the selected display. PBC saves settings locally, including selected display identifiers, app path and window title. The direct installer offers manual and opt-in automatic HTTPS update checks against www.churchofdivineapathy.com. Update requests do not contain capture frames or saved selections. The host receives standard connection information such as the IP address.

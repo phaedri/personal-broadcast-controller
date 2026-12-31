@@ -1,4 +1,7 @@
 #pragma once
+#ifdef PBC_STORE
+#include <winrt/Windows.Storage.h>
+#endif
 #include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -21,10 +24,15 @@ struct PreferenceStore {
     bool writable=true;
     std::wstring notice;
     static std::filesystem::path DefaultPath() {
+#ifdef PBC_STORE
+        auto folder=winrt::Windows::Storage::ApplicationData::Current().LocalFolder();
+        return std::filesystem::path(folder.Path().c_str())/L"settings.json";
+#else
         PWSTR folder{};
         winrt::check_hresult(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&folder));
         std::filesystem::path root(folder); CoTaskMemFree(folder);
         return root/L"PersonalBroadcastController"/L"settings.json";
+#endif
     }
     Preferences Load() {
         using namespace winrt::Windows::Data::Json;
