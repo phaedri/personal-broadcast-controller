@@ -1,0 +1,20 @@
+PERSONAL BROADCAST CONTROLLER
+
+Find PBC in the Start menu. Closing or minimizing its panel hides it to the system tray; choose Exit to stop the application completely.
+
+Use Windows Extend mode for the HDMI capture-card display. In PBC, choose the output, click Start output, choose a source, and click Share selected. Holding screen pauses capture; Stop output exposes the extended desktop again. Audio stays with your existing audio setup.
+
+Launch with Windows, Start minimized to system tray, and Broadcast automatically when app opens are independent preferences. Share your intended source/output once so it is remembered. Existing Windows startup opt-in is retained when migrating from a portable copy; a fresh installation does not enable it.
+
+Preferences are stored in %LOCALAPPDATA%\PersonalBroadcastController. Custom holding images remain at their original paths.
+
+UPDATING
+Exit PBC from its tray menu before running a newer installer. Settings are preserved. Installation does not launch the application unless you select the final Open option.
+
+UNINSTALLING
+Use Windows Settings > Apps > Installed apps > Personal Broadcast Controller. Exit PBC first. Uninstall removes the application, its shortcuts, and the Windows startup entry if it still points to this installation. Preferences are kept by default; choose Yes when asked if you also want to remove them. Holding image files are never removed.
+
+This build is for Windows 11 x64-compatible PCs. It is unsigned. First try it off-stream on each PC.
+
+TRAY HOLDING TOGGLE
+Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The panel Holding screen button and hotkey still pause only.

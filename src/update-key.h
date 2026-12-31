@@ -1,0 +1,1 @@
+constexpr wchar_t UpdatePublicKey[]=L"RUNTMSAAAAB7n5y+SDKuk8JlZ+KopQglp1ZO8YkKWR6WRwmVaeGpd9gK5OWDH7cJrHaR8993Maud3uEfwdHP/YL392ntJ+ia";

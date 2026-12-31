@@ -1,0 +1,37 @@
+# Personal Broadcast Controller
+
+PBC sends one window or screen to an extended HDMI display on Windows 11 x64.
+It uses Windows Graphics Capture and Direct3D 11. Audio stays on your existing route.
+
+[Download from the Office of Practical Technomancy](https://opt.divineapathy.com/) · [Source for 0.1.4](https://github.com/phaedri/personal-broadcast-controller/tree/v0.1.4)
+
+## Use
+
+1. Set the display connected to your capture card to **Extend** in Windows.
+2. Select that secondary display in PBC and choose **Start output**.
+3. Select a screen or window and choose **Share selected**.
+4. Use **Holding screen** or Ctrl+Alt+F12 to hide the picture. Toggle the tray holding command to resume the original source. **Stop output** exposes the extended desktop.
+
+Closing the panel hides it to the tray. Exit stops PBC. Minimized source windows may stop drawing. PBC keeps the last frame and resumes capture when restored. Protected content may be blank.
+
+Startup sharing is opt-in. Share once to save both selections before enabling it. PBC waits up to 90 seconds for unique matches and requires the exact window title. Launch with Windows and starting in the tray are separate settings.
+
+## Build locally
+
+Install Visual Studio 2022 with Desktop development with C++, a Windows 11 SDK and CMake 3.24 or newer. From the repository root in PowerShell run
+
+```powershell
+cmake -S . -B build/local -G "Visual Studio 17 2022" -A x64
+cmake --build build/local --config Release
+.\build\local\Release\PersonalBroadcastController.exe
+```
+
+See [packaging instructions](installer/README.md) for the optional Inno Setup installer. No signing credentials are required to compile PBC. The public key in src/update-key.h verifies official releases. Forks should use their own update location and key or disable updates.
+
+## Privacy
+
+Capture frames stay on the PC and are rendered to the selected display. PBC saves settings locally, including selected display identifiers, app path and window title. The direct installer offers manual and opt-in automatic HTTPS update checks against www.churchofdivineapathy.com. Update requests do not contain capture frames or saved selections. The host receives standard connection information such as the IP address.
+
+## License
+
+Copyright 2026 Practical Technomancy. PBC is free software under the [GNU General Public License version 3 only](LICENSE) (SPDX GPL-3.0-only), without warranty. You may modify and redistribute it under those terms.

@@ -1,0 +1,127 @@
+#pragma once
+#include <winhttp.h>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <winrt/Windows.Security.Cryptography.Core.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <array>
+#include <atomic>
+#include "update-key.h"
+#pragma comment(lib,"winhttp.lib")
+
+namespace updates {
+using namespace winrt;
+using namespace winrt::Windows::Security::Cryptography;
+using namespace winrt::Windows::Security::Cryptography::Core;
+using Bytes=std::vector<uint8_t>;
+constexpr UINT message=WM_APP+20;
+inline std::atomic_bool busy=false;
+inline bool ready=false;
+struct Internet {
+    HINTERNET handle;
+    explicit Internet(HINTERNET h):handle(h){ if(!h) throw_last_error(); }
+    ~Internet(){ WinHttpCloseHandle(handle); }
+    Internet(const Internet&)=delete;
+};
+inline void require(bool ok){ if(!ok) throw hresult_invalid_argument(); }
+inline Bytes get(std::wstring name,size_t limit) {
+    Internet session(WinHttpOpen(L"PBC updater",WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,nullptr,nullptr,0));
+    WinHttpSetTimeouts(session.handle,5000,5000,10000,15000);
+    Internet host(WinHttpConnect(session.handle,L"www.churchofdivineapathy.com",443,0));
+    Internet request(WinHttpOpenRequest(host.handle,L"GET",(L"/opt/updates/pbc/"+name).c_str(),nullptr,nullptr,nullptr,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH));
+    DWORD disable=WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION;
+    require(WinHttpSetOption(request.handle,WINHTTP_OPTION_DISABLE_FEATURE,&disable,sizeof(disable)) &&
+        WinHttpSendRequest(request.handle,nullptr,0,nullptr,0,0,0) && WinHttpReceiveResponse(request.handle,nullptr));
+    DWORD status{},size=sizeof(status);
+    require(WinHttpQueryHeaders(request.handle,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,nullptr,&status,&size,nullptr) && status==200);
+    Bytes data; uint8_t block[16384]; DWORD n{};
+    do {
+        require(WinHttpReadData(request.handle,block,sizeof(block),&n) && data.size()+n<=limit);
+        data.insert(data.end(),block,block+n);
+    } while(n);
+    require(!data.empty()); return data;
+}
+inline std::array<unsigned,3> version(std::wstring value) {
+    std::array<unsigned,3> result{}; size_t pos=0;
+    for(auto& part:result) {
+        auto start=pos;
+        while(pos<value.size() && value[pos]>=L'0' && value[pos]<=L'9') {
+            part=part*10+(value[pos++]-L'0'); require(part<=65535);
+        }
+        require(pos>start && (pos-start==1 || value[start]!=L'0'));
+        if(&part!=&result.back()) require(pos<value.size() && value[pos++]==L'.');
+    }
+    require(pos==value.size()); return result;
+}
+struct Release { std::wstring tag,hash; };
+inline Release verify(Bytes const& raw) {
+    auto json=winrt::Windows::Data::Json::JsonObject::Parse(to_hstring(std::string(raw.begin(),raw.end())));
+    Release r{json.GetNamedString(L"version").c_str(),json.GetNamedString(L"sha256").c_str()};
+    version(r.tag);
+    require(r.hash.size()==64 && r.hash.find_first_not_of(L"0123456789abcdef")==std::wstring::npos);
+    auto alg=AsymmetricKeyAlgorithmProvider::OpenAlgorithm(AsymmetricAlgorithmNames::EcdsaP256Sha256());
+    auto key=alg.ImportPublicKey(CryptographicBuffer::DecodeFromBase64String(UpdatePublicKey),CryptographicPublicKeyBlobType::BCryptPublicKey);
+    auto payload=CryptographicBuffer::ConvertStringToBinary(L"PBC-x64|"+r.tag+L"|"+r.hash,BinaryStringEncoding::Utf8);
+    require(CryptographicEngine::VerifySignature(key,payload,CryptographicBuffer::DecodeFromBase64String(json.GetNamedString(L"signature"))));
+    return r;
+}
+inline void checkHash(Bytes const& data,Release const& r) {
+    auto alg=HashAlgorithmProvider::OpenAlgorithm(HashAlgorithmNames::Sha256());
+    require(CryptographicBuffer::Compare(alg.HashData(CryptographicBuffer::CreateFromByteArray(data)),CryptographicBuffer::DecodeFromHexString(r.hash)));
+}
+inline std::filesystem::path folder(){return PreferenceStore::DefaultPath().parent_path()/L"updates";}
+inline bool installed(){
+    auto exe=std::filesystem::path(ExecutablePath());
+    return std::filesystem::exists(exe.parent_path()/L"unins000.exe");
+}
+inline void save(std::filesystem::path path,Bytes const& data) {
+    auto temp=path; temp+=L".tmp";
+    std::ofstream f(temp,std::ios::binary); f.write(reinterpret_cast<const char*>(data.data()),data.size()); f.close();
+    require(f.good() && MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
+}
+inline bool newer(Release const& r){return version(r.tag)>version(PBC_VERSION_TEXT);}
+inline void check(HWND owner,bool manual) {
+    if(busy.exchange(true)) return;
+    std::thread([owner,manual]{
+        int result=-1;
+        try {
+            init_apartment(apartment_type::multi_threaded);
+            auto dir=folder(); std::filesystem::create_directories(dir);
+            auto stamp=dir/L"checked";
+            if(!manual && std::filesystem::exists(stamp) &&
+                std::filesystem::file_time_type::clock::now()-std::filesystem::last_write_time(stamp)<std::chrono::hours(24)) {
+                busy=false; return;
+            }
+            auto raw=get(L"latest.json",8192); auto r=verify(raw);
+            if(newer(r)) {
+                auto data=get(L"PersonalBroadcastController-"+r.tag+L"-Setup-x64.exe",32*1024*1024);
+                checkHash(data,r); save(dir/L"setup.exe",data); save(dir/L"pending.json",raw);
+                result=1;
+            } else result=0;
+            save(stamp,Bytes{1});
+        } catch(...) {}
+        PostMessageW(owner,message,static_cast<WPARAM>(result+1),manual);
+        busy=false;
+    }).detach();
+}
+inline void apply() noexcept {
+    try {
+        auto dir=folder();
+        auto read=[](std::filesystem::path path,size_t limit){
+            require(std::filesystem::file_size(path)<=limit);
+            std::ifstream f(path,std::ios::binary);
+            return Bytes(std::istreambuf_iterator<char>(f),{});
+        };
+        auto r=verify(read(dir/L"pending.json",8192));
+        if(!newer(r)) return;
+        auto file=dir/L"setup.exe";
+        handle lock(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+        require(bool(lock)); checkHash(read(file,32*1024*1024),r);
+        std::wstring cmd=L"\""+file.wstring()+L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-";
+        STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
+        if(CreateProcessW(file.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi)){
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+    } catch(...) {}
+}
+}
+

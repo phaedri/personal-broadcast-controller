@@ -1,0 +1,16 @@
+/build/
+/self-test.txt
+/smoke-test.txt
+/settings-test.txt
+/test-progress.txt
+/startup-test.txt
+/tray-test.txt
+/dist/
+
+/OPT-release-*.txt
+/img/*.psd
+*.pfx
+*.pem
+*.key
+.env*
+/store/identity.local.json

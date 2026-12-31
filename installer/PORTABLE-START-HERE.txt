@@ -1,0 +1,16 @@
+PERSONAL BROADCAST CONTROLLER — PORTABLE EDITION
+
+Extract this folder to a permanent location and run PersonalBroadcastController.exe. Exit older copies first, including their tray instances. No installer or separate runtime download is required on the tested Windows 11 x64 configuration. Icons are embedded.
+
+Use Windows Extend mode for the HDMI capture-card display. Choose that output, Start output, select a source, then Share selected. Holding screen pauses capture while keeping the output running. Stop output exposes the extended desktop again. Audio stays with your existing setup.
+
+Launch with Windows, Start minimized to system tray, and Broadcast automatically when app opens are independent settings. Share the desired source/output once so it is remembered. Startup only resumes an unambiguous match. Keep the executable in place; after moving it, toggle Launch with Windows off and on to update its path.
+
+Preferences live at %LOCALAPPDATA%\PersonalBroadcastController\settings.json. Holding image files remain external; select a permanent PNG/JPEG/BMP path on each PC.
+
+To remove the portable edition, turn off Launch with Windows, exit PBC, and delete its folder. The installer edition instead provides Start menu shortcuts and a Windows Installed apps entry, while keeping the same preferences.
+
+This build is unsigned and has not been validated on every recipient PC. First try it off-stream.
+
+TRAY HOLDING TOGGLE
+Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The panel Holding screen button and hotkey still pause only.
