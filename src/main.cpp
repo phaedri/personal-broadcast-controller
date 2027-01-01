@@ -31,7 +31,6 @@
 #include "updates.h"
 bool updateEligible=false;
 #endif
-bool confirmedExit=false;
 
 using namespace winrt;
 using namespace winrt::Windows::Graphics::Capture;
@@ -86,15 +85,15 @@ constexpr UINT TrayMessage=WM_APP+1;
 // Used only by isolated UI tests to exercise the real modal dialog.
 int exitTestChoice=0;
 bool exitDialogOpen=false;
-bool ConfirmExit() {
+bool ConfirmExit(bool install=false) {
     if(exitDialogOpen) return false;
     exitDialogOpen=true;
-    const TASKDIALOG_BUTTON buttons[]={{IDCANCEL,L"Cancel"},{IDYES,L"Exit"}};
+    const TASKDIALOG_BUTTON buttons[]={{IDCANCEL,L"Cancel"},{IDYES,install ? L"Exit and update" : L"Exit"}};
     TASKDIALOGCONFIG dialog{};
     dialog.cbSize=sizeof(dialog); dialog.hwndParent=panel;
     dialog.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW;
     dialog.pszWindowTitle=L"Personal Broadcast Controller";
-    dialog.pszMainInstruction=L"Exit PBC and stop broadcasting?";
+    dialog.pszMainInstruction=install ? L"Stop broadcasting and open the verified update installer?" : L"Exit PBC and stop broadcasting?";
     dialog.cButtons=2; dialog.pButtons=buttons; dialog.nDefaultButton=IDCANCEL;
     if(isolated && exitTestChoice) {
         dialog.lpCallbackData=exitTestChoice;
@@ -117,13 +116,25 @@ void EndStartup() {
     KillTimer(panel,3);
 }
 HICON CurrentTrayIcon() { return startupWarning ? warningIcon : !swapchain ? inactiveIcon : (outputIssue || (!holding && sourceMinimized) || (holding && holdingImageFailed) ? warningIcon : activeIcon); }
-void UpdateTray(bool add=false) {
+void UpdateTray(bool add=false,bool notify=false) {
     if(!panel) return;
     NOTIFYICONDATAW tray{}; tray.cbSize=sizeof(tray); tray.hWnd=panel; tray.uID=1;
     tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP; tray.uCallbackMessage=TrayMessage;
     tray.hIcon=CurrentTrayIcon();
     std::wstring tip=L"PBC · "; tip+=!swapchain ? L"Output inactive" : (CurrentTrayIcon()==warningIcon ? L"Output active · attention needed" : (holding ? L"Holding" : L"Sharing"));
     if(startupWarning) tip=startupDeadline ? L"PBC · Auto-broadcast waiting · open for details" : L"PBC · Auto-broadcast stopped · open for details";
+#ifndef PBC_STORE
+    if(!updates::available.tag.empty()) {
+        tip+=L" · Update "+updates::available.tag+L" available";
+        if(notify) {
+            tray.uFlags|=NIF_INFO; tray.dwInfoFlags=NIIF_INFO;
+            wcscpy_s(tray.szInfoTitle,L"PBC update available");
+            wcscpy_s(tray.szInfo,(L"Version "+updates::available.tag+L" is available. Right-click PBC in the tray to update when convenient.").c_str());
+        }
+    }
+#else
+    (void)notify;
+#endif
     wcscpy_s(tray.szTip,tip.c_str());
     if(add || trayAdded) trayAdded=Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY,&tray)!=FALSE;
 }
@@ -454,8 +465,14 @@ HMENU CreateTrayMenu() {
 #ifndef PBC_STORE
     if(updateEligible) {
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        AppendMenuW(menu,MF_STRING|(preferences.autoUpdate ? MF_CHECKED : 0),120,L"Automatically update on exit");
-        AppendMenuW(menu,MF_STRING|(updates::busy ? MF_GRAYED : 0),121,updates::ready ? L"Update ready · install on exit" : L"Check for updates");
+        AppendMenuW(menu,MF_STRING|(preferences.autoUpdate ? MF_CHECKED : 0),120,L"Check automatically for updates");
+        if(!updates::available.tag.empty()) {
+            auto label=updates::operation==updates::Action::download ? std::wstring(L"Downloading update…") :
+                L"Update available! Download "+updates::available.tag+L"…";
+            AppendMenuW(menu,MF_STRING|(updates::operation ? MF_GRAYED : 0),122,label.c_str());
+        }
+        AppendMenuW(menu,MF_STRING|(updates::operation ? MF_GRAYED : 0),121,
+            updates::operation && updates::operation!=updates::Action::download ? L"Checking for updates…" : L"Check for updates");
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     }
 #endif
@@ -745,17 +762,17 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             case 102: Share(); break;
             case 103: Hold(); break;
             case 104: Refresh(); break;
-            case 105: if(ConfirmExit()) { confirmedExit=true; DestroyWindow(panel); } break;
+            case 105: if(ConfirmExit()) DestroyWindow(panel); break;
 #ifndef PBC_STORE
             case 120:
                 if(updateEligible) {
                     preferences.autoUpdate=!preferences.autoUpdate;
                     if(!SavePreferences()) preferences.autoUpdate=!preferences.autoUpdate;
-                    if(preferences.autoUpdate) updates::check(panel,false);
-                    else updates::ready=false;
+                    if(preferences.autoUpdate) updates::start(panel,updates::Action::automatic);
                 }
                 break;
-            case 121: if(updateEligible) updates::check(panel,true); break;
+            case 121: if(updateEligible) updates::start(panel,updates::Action::manual); break;
+            case 122: if(updateEligible) updates::start(panel,updates::Action::download); break;
 #endif
             case 116: ChooseHoldingImage(); break;
             case 117: ChooseHoldingImage(true); break;
@@ -763,25 +780,46 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             case 119: ShowWindow(panel,trayAdded ? SW_HIDE : SW_MINIMIZE); break;
             } return 0;
 #ifndef PBC_STORE
-        case updates::message:
-            if(wp==2) {
-                updates::ready=preferences.autoUpdate || (lp && MessageBoxW(panel,L"Install the verified update when you exit PBC?",
-                    L"PBC updates",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES);
-                if(lp && !preferences.autoUpdate) return 0;
+        case updates::message: {
+            auto result=updates::takeResult();
+            if(!result) return 0;
+            const bool automatic=result->action==updates::Action::automatic;
+            if(automatic && !preferences.autoUpdate) return 0;
+            if(!result->success) {
+                if(!automatic) MessageBoxW(panel,L"Could not download or verify the update. Please try again later.",L"PBC updates",MB_OK|MB_ICONWARNING);
+                return 0;
             }
-            if(lp) MessageBoxW(panel,wp==2 ? L"Verified update ready. It will install when you exit PBC." :
-                wp==1 ? L"You have the latest version." : L"Could not download or verify the update. Please try again later.",
-                L"PBC updates",MB_OK|MB_ICONINFORMATION);
+            if(result->action==updates::Action::download) {
+                if(ConfirmExit(true)) {
+                    updates::requestedInstall=result->release;
+                    DestroyWindow(panel);
+                }
+                return 0;
+            }
+            bool newer=updates::newer(result->release);
+            bool announce=newer && updates::available.tag!=result->release.tag;
+            updates::available=newer ? result->release : updates::Release{};
+            UpdateTray(false,automatic && announce && !isolated);
+            if(!automatic) MessageBoxW(panel,newer ? L"Update available! Right-click the tray icon and select the update to download it." :
+                L"You have the latest version.",L"PBC updates",MB_OK|MB_ICONINFORMATION);
             return 0;
+        }
 #endif
         case WM_TIMER:
 #ifndef PBC_STORE
-            if(wp==4) { if(updateEligible && preferences.autoUpdate) updates::check(panel,false); return 0; }
+            if(wp==4) { if(updateEligible && preferences.autoUpdate) updates::start(panel,updates::Action::automatic); return 0; }
 #endif
             if(wp==3) { StartupTick(); return 0; }
             if(wp==2) { saveFlash=false; KillTimer(panel,2); InvalidateRect(preferenceLabel,nullptr,TRUE); }
             else Tick(); return 0;
-        case WM_HOTKEY: EndStartup(); Hold(); return 0;
+        case WM_HOTKEY:
+            if(wp==1) {
+                bool waiting=startupWarning;
+                EndStartup();
+                if(swapchain) ToggleHolding();
+                else if(waiting) Status(L"Automatic retries canceled. Output inactive.");
+            }
+            return 0;
         case WM_DISPLAYCHANGE:
             hasResumeSource=false;
             holding=true; StopCapture(); ShowWindow(output,SW_HIDE); activeOutput=nullptr;
@@ -978,11 +1016,18 @@ void SmokeTest(HINSTANCE instance) {
     before=renderedFrames;
     SendMessageW(panel,WM_COMMAND,118,0); PumpFor(700);
     Require(!holding && selected.window==sample && renderedFrames>before && swapchain.get()==chain,L"Tray resume did not restore the original source independently of the picker.");
+    SendMessageW(panel,WM_HOTKEY,1,0);
+    Require(holding && !pool && hasResumeSource,L"Shortcut did not pause sharing.");
+    SetWindowTextW(searchBox,L""); FilterSources();
+    SendMessageW(sourcesBox,CB_SETCURSEL,1,0);
+    before=renderedFrames;
+    SendMessageW(panel,WM_HOTKEY,1,0); PumpFor(700);
+    Require(!holding && selected.window==sample && renderedFrames>before && swapchain.get()==chain,L"Shortcut did not resume the paused source.");
     // An explicit Share does change the active source; a closed paused source
     // must never be replaced with whatever happens to be in the picker.
     Share(); PumpFor(300); ToggleHolding(); DestroyWindow(second);
     SetWindowTextW(searchBox,L""); FilterSources(); SendMessageW(sourcesBox,CB_SETCURSEL,0,0);
-    ToggleHolding();
+    SendMessageW(panel,WM_HOTKEY,1,0);
     Require(holding && !hasResumeSource && !pool,L"A closed paused source incorrectly resumed or fell back to another source.");
     Share(); PumpFor(400);
     sources.resize(1);
@@ -1037,6 +1082,7 @@ void SmokeTest(HINSTANCE instance) {
     Require(!startupDeadline,L"Manual refresh did not cancel recovery.");
     std::ofstream report("smoke-test.txt");
     report<<"Delayed auto-share, startup display change, manual override and timeout passed.\n";
+    report<<"Shortcut toggle, picker-independent resume and closed-source fallback passed.\n";
     report<<"PASS: synthetic window capture, nonblank GPU texture, presentation ("<<renderedFrames
         <<" frames), focus-dependent cursor capture, source switching, resize, static content, minimized session retention, automatic restore, explicit hold precedence, initially minimized selection, and close fallback.\n";
     report<<"Search mapping, fit/fill viewports, checked tray holding toggle, picker-independent resume, and unavailable-source fallback checks passed.\n";
@@ -1188,6 +1234,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             SendMessageW(panel,WM_COMMAND,119,0);
             Require(!IsWindowVisible(panel),L"Minimize button did not hide the panel.");
             exitTestChoice=IDCANCEL;
+#ifndef PBC_STORE
+            updateEligible=true; preferences.autoUpdate=true;
+            updates::mailbox->completed=updates::Result{updates::Action::automatic,{L"99.0.0",L""},true};
+            SendMessageW(panel,updates::message,0,0);
+            auto menu=CreateTrayMenu();
+            wchar_t label[128]{};
+            GetMenuStringW(menu,122,label,128,MF_BYCOMMAND); DestroyMenu(menu);
+            Require(wcsstr(label,L"99.0.0") && !updates::requestedInstall,L"Available update not shown safely.");
+            updates::mailbox->completed=updates::Result{updates::Action::download,updates::available,true};
+            SendMessageW(panel,updates::message,0,0);
+            Require(IsWindow(panel) && !updates::requestedInstall,L"Canceled update queued installation.");
+#endif
             SendMessageW(panel,WM_COMMAND,105,0);
             Require(IsWindow(panel),L"Cancel from tray exit destroyed the panel.");
             SendMessageW(panel,TrayMessage,0,WM_LBUTTONUP);
@@ -1196,6 +1254,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             exitTestChoice=IDYES;
             SendMessageW(panel,WM_COMMAND,105,0);
             Require(!IsWindow(panel),L"Confirmed exit did not destroy the panel.");
+#ifndef PBC_STORE
+            Require(!updates::requestedInstall,L"Ordinary exit queued an update.");
+#endif
             std::ofstream("tray-test.txt")<<"PASS: hidden startup, tray restore, minimize button, minimize-to-tray, Cancel from hidden and visible panel, and confirmed Exit; no saved preferences changed.\n";
             return 0;
         }
@@ -1206,16 +1267,17 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
 #else
             updateEligible=updates::installed();
             if(updateEligible) {
-                SetTimer(panel,4,3600000,nullptr);
-                if(preferences.autoUpdate) updates::check(panel,false);
+                SetTimer(panel,4,6*60*60*1000,nullptr);
+                if(preferences.autoUpdate) updates::start(panel,updates::Action::automatic);
             }
 #endif
         }
         MSG msg; while(GetMessageW(&msg,nullptr,0,0)>0) { if(!IsDialogMessageW(panel,&msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); } }
 #ifndef PBC_STORE
-        if(confirmedExit && updateEligible && (preferences.autoUpdate || updates::ready)) {
+        if(updateEligible && updates::requestedInstall) {
             instanceLock.close();
-            updates::apply();
+            if(!updates::launch(*updates::requestedInstall))
+                MessageBoxW(nullptr,L"Update could not start. Reopen PBC and try again.",L"PBC updates",MB_OK|MB_ICONERROR);
         }
 #endif
         return 0;

@@ -17,4 +17,6 @@ Use Windows Settings > Apps > Installed apps > Personal Broadcast Controller. Ex
 This build is for Windows 11 x64-compatible PCs. It is unsigned. First try it off-stream on each PC.
 
 TRAY HOLDING TOGGLE
-Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The panel Holding screen button and hotkey still pause only.
+Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The holding shortcut toggles the same pause and resume. The panel Holding screen button only pauses.
+
+Right-click the tray icon to check for updates or enable automatic checks at launch and every six hours. Select Update available to download, then confirm Exit and update to run Setup. Ordinary exits never install updates.

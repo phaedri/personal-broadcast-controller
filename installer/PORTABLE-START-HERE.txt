@@ -13,4 +13,4 @@ To remove the portable edition, turn off Launch with Windows, exit PBC, and dele
 This build is unsigned and has not been validated on every recipient PC. First try it off-stream.
 
 TRAY HOLDING TOGGLE
-Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The panel Holding screen button and hotkey still pause only.
+Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The holding shortcut toggles the same pause and resume. The panel Holding screen button only pauses.

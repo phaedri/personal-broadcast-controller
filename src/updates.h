@@ -4,7 +4,9 @@
 #include <winrt/Windows.Security.Cryptography.Core.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <array>
-#include <atomic>
+#include <mutex>
+#include <memory>
+#include <optional>
 #include "update-key.h"
 #pragma comment(lib,"winhttp.lib")
 
@@ -14,8 +16,7 @@ using namespace winrt::Windows::Security::Cryptography;
 using namespace winrt::Windows::Security::Cryptography::Core;
 using Bytes=std::vector<uint8_t>;
 constexpr UINT message=WM_APP+20;
-inline std::atomic_bool busy=false;
-inline bool ready=false;
+
 struct Internet {
     HINTERNET handle;
     explicit Internet(HINTERNET h):handle(h){ if(!h) throw_last_error(); }
@@ -79,49 +80,69 @@ inline void save(std::filesystem::path path,Bytes const& data) {
     require(f.good() && MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
 }
 inline bool newer(Release const& r){return version(r.tag)>version(PBC_VERSION_TEXT);}
-inline void check(HWND owner,bool manual) {
-    if(busy.exchange(true)) return;
-    std::thread([owner,manual]{
-        int result=-1;
-        try {
-            init_apartment(apartment_type::multi_threaded);
-            auto dir=folder(); std::filesystem::create_directories(dir);
-            auto stamp=dir/L"checked";
-            if(!manual && std::filesystem::exists(stamp) &&
-                std::filesystem::file_time_type::clock::now()-std::filesystem::last_write_time(stamp)<std::chrono::hours(24)) {
-                busy=false; return;
-            }
-            auto raw=get(L"latest.json",8192); auto r=verify(raw);
-            if(newer(r)) {
-                auto data=get(L"PersonalBroadcastController-"+r.tag+L"-Setup-x64.exe",32*1024*1024);
-                checkHash(data,r); save(dir/L"setup.exe",data); save(dir/L"pending.json",raw);
-                result=1;
-            } else result=0;
-            save(stamp,Bytes{1});
-        } catch(...) {}
-        PostMessageW(owner,message,static_cast<WPARAM>(result+1),manual);
-        busy=false;
-    }).detach();
-}
-inline void apply() noexcept {
+enum class Action { automatic, manual, download };
+struct Result {
+    Action action;
+    Release release;
+    bool success=false;
+};
+inline Release available;
+inline std::optional<Action> operation;
+inline std::optional<Release> requestedInstall;
+struct Mailbox {
+    std::mutex mutex;
+    std::optional<Result> completed;
+};
+// A network request can outlive the tray window during shutdown.
+inline auto mailbox=std::make_shared<Mailbox>();
+inline void start(HWND owner, Action action) {
+    if(operation || (action==Action::download && available.tag.empty())) return;
+    operation=action;
     try {
+        std::thread([owner,box=mailbox,result=Result{action,available}]() mutable {
+            try {
+                init_apartment(apartment_type::multi_threaded);
+                if(result.action==Action::download) {
+                    auto& r=result.release;
+                    auto data=get(L"PersonalBroadcastController-"+r.tag+L"-Setup-x64.exe",32*1024*1024);
+                    checkHash(data,r);
+                    auto dir=folder(); std::filesystem::create_directories(dir);
+                    save(dir/L"setup.exe",data);
+                } else {
+                    result.release=verify(get(L"latest.json",8192));
+                }
+                result.success=true;
+            } catch(...) {}
+            std::lock_guard guard(box->mutex);
+            box->completed=std::move(result);
+            PostMessageW(owner,message,0,0);
+        }).detach();
+    } catch(...) {
+        operation.reset();
+        if(action!=Action::automatic) MessageBoxW(owner,L"Unable to start the update check.",L"PBC updates",MB_OK|MB_ICONWARNING);
+    }
+}
+inline std::optional<Result> takeResult() {
+    std::lock_guard guard(mailbox->mutex);
+    if(mailbox->completed) operation.reset();
+    return std::exchange(mailbox->completed,std::nullopt);
+}
+// Only reached after the user confirms this specific verified release.
+inline bool launch(Release const& r) noexcept {
+    try {
+        require(newer(r));
         auto dir=folder();
-        auto read=[](std::filesystem::path path,size_t limit){
-            require(std::filesystem::file_size(path)<=limit);
-            std::ifstream f(path,std::ios::binary);
-            return Bytes(std::istreambuf_iterator<char>(f),{});
-        };
-        auto r=verify(read(dir/L"pending.json",8192));
-        if(!newer(r)) return;
         auto file=dir/L"setup.exe";
         handle lock(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
-        require(bool(lock)); checkHash(read(file,32*1024*1024),r);
-        std::wstring cmd=L"\""+file.wstring()+L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-";
+        require(bool(lock) && std::filesystem::file_size(file)<=32*1024*1024);
+        std::ifstream f(file,std::ios::binary);
+        checkHash(Bytes(std::istreambuf_iterator<char>(f),{}),r);
+        std::wstring cmd=L"\""+file.wstring()+L"\" /NORESTART";
         STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
-        if(CreateProcessW(file.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi)){
-            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-        }
-    } catch(...) {}
+        if(!CreateProcessW(file.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi)) return false;
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        return true;
+    } catch(...) { return false; }
 }
 }
 

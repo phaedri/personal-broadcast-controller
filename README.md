@@ -10,7 +10,7 @@ It uses Windows Graphics Capture and Direct3D 11. Audio stays on your existing r
 1. Set the display connected to your capture card to **Extend** in Windows.
 2. Select that secondary display in PBC and choose **Start output**.
 3. Select a screen or window and choose **Share selected**.
-4. Use **Holding screen** or Ctrl+Alt+F12 to hide the picture. Toggle the tray holding command to resume the original source. **Stop output** exposes the extended desktop.
+4. Use **Holding screen** or Ctrl+Alt+F12 to hide the picture. Press the same shortcut again or toggle the tray holding command to resume the original source, even if the selection has changed. **Stop output** exposes the extended desktop.
 
 Closing the panel hides it to the tray. Exit stops PBC. Minimized source windows may stop drawing. PBC keeps the last frame and resumes capture when restored. Protected content may be blank.
 
@@ -45,7 +45,7 @@ The Store build runs as a full-trust desktop app for Win32 window enumeration, g
 
 ## Privacy
 
-Capture frames stay on the PC and are rendered to the selected display. PBC saves settings locally, including selected display identifiers, app path and window title. The direct installer offers manual and opt-in automatic HTTPS update checks against www.churchofdivineapathy.com. Update requests do not contain capture frames or saved selections. The host receives standard connection information such as the IP address.
+Capture frames stay on the PC and are rendered to the selected display. PBC saves settings locally, including selected display identifiers, app path and window title. The direct installer offers manual and opt-in automatic HTTPS update checks against www.churchofdivineapathy.com. Automatic checks run at launch and every six hours when enabled. A notification and tray menu item announce new versions. Choose the update to download it, then confirm **Exit and update** to open Setup. Ordinary exits never install updates. Update requests do not contain capture frames or saved selections. The host receives standard connection information such as the IP address.
 
 ## License
 
