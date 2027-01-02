@@ -28,7 +28,7 @@ Packaging was verified with [Inno Setup 6.7.4](https://github.com/jrsoftware/iss
 - Interactive uninstall offers to remove preferences, defaulting to No. Silent uninstall also keeps preferences unless explicitly passed `/REMOVEPREFERENCES=1`.
 - Preference removal deletes only `settings.json`, `settings.json.bak`, and `settings.json.tmp`. It never recursively deletes the preference directory, unrelated files, or custom holding images.
 
-The build is unsigned. There is no automatic-update service or package signing infrastructure.
+The installer is unsigned. PBC checks a signed update feed and verifies the installer before launch. From 0.1.7 onward, confirming Exit and update starts silent Setup with /PBCUPDATE=1. Only a successful in-place update with that flag relaunches PBC. Regular installs keep the interactive wizard.
 
 ## Isolated lifecycle test
 

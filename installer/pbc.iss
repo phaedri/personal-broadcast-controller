@@ -67,6 +67,11 @@ Name: "{userprograms}\{#DisplayName}"; Filename: "{app}\PersonalBroadcastControl
 Name: "{userdesktop}\{#DisplayName}"; Filename: "{app}\PersonalBroadcastController.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+#ifdef InstallerTest
+Filename: "{app}\PersonalBroadcastController.exe"; Parameters: "--self-test"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; Check: RelaunchUpdate
+#else
+Filename: "{app}\PersonalBroadcastController.exe"; Parameters: "--updated"; WorkingDir: "{app}"; Flags: nowait; Check: RelaunchUpdate
+#endif
 Filename: "{app}\PersonalBroadcastController.exe"; Description: "Open {#DisplayName}"; Flags: nowait postinstall skipifsilent unchecked
 
 [Code]
@@ -126,6 +131,11 @@ begin
       Result := True;
       Exit;
     end;
+end;
+
+function RelaunchUpdate: Boolean;
+begin
+  Result := Updating and WizardSilent and HasParameter('/PBCUPDATE=1');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -75,7 +75,9 @@ Assert-True ((Get-Content -LiteralPath (Join-Path $testRoot 'self-test.txt') -Ra
 New-Item -Path $registry -Force | Out-Null
 $portableCommand='"'+(Join-Path $testRoot 'old-portable\PersonalBroadcastController.exe')+'" --windows-startup'
 New-ItemProperty -LiteralPath $registry -Name Startup -Value $portableCommand -PropertyType String | Out-Null
-Invoke-Package (Join-Path $testRoot 'PBC-Test-0.1.1.exe') ($installArgs+' /LOG="'+(Join-Path $testRoot 'upgrade.log')+'"')
+Invoke-Package (Join-Path $testRoot 'PBC-Test-0.1.1.exe') ($installArgs+' /PBCUPDATE=1 /LOG="'+(Join-Path $testRoot 'upgrade.log')+'"')
+Assert-True ((Get-Content -LiteralPath (Join-Path $installDir 'self-test.txt') -Raw).StartsWith('PASS:')) 'Silent update launched the new executable'
+Remove-Item -LiteralPath (Join-Path $installDir 'self-test.txt')
 Assert-True ((Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion -eq '0.1.1') 'Upgrade replaces the executable with a newer version'
 Assert-True ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -eq '0.1.1') 'Upgrade updates the Installed apps version'
 Assert-True ((Get-FileHash -LiteralPath $settingsFile).Hash -eq $settingsHash) 'Upgrade preserves preference bytes'

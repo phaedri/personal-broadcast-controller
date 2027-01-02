@@ -82,13 +82,45 @@ ULONGLONG lastFrame{};
 unsigned renderedFrames{};
 constexpr UINT TrayMessage=WM_APP+1;
 
-void CenterDialog(HWND window) {
+// TaskDialog can reposition itself after TDN_CREATED. Center after layout,
+// then allow the user to move it. Hidden panels use the primary work area.
+bool dialogsCentered=true;
+int measuredDialogs=0;
+POINT DialogCenter(HWND window) {
     MONITORINFO monitor{}; monitor.cbSize=sizeof(monitor);
-    RECT r{};
-    if(!GetMonitorInfoW(MonitorFromWindow(panel,MONITOR_DEFAULTTOPRIMARY),&monitor) || !GetWindowRect(window,&r)) return;
+    auto owner=IsWindowVisible(panel) && !IsIconic(panel) ? panel : nullptr;
+    GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTOPRIMARY),&monitor);
+    RECT rect{}; GetWindowRect(window,&rect);
     auto area=monitor.rcWork;
-    SetWindowPos(window,nullptr,(area.left+area.right-r.right+r.left)/2,
-        (area.top+area.bottom-r.bottom+r.top)/2,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    return {(area.left+area.right-(rect.right-rect.left))/2,
+            (area.top+area.bottom-(rect.bottom-rect.top))/2};
+}
+LRESULT CALLBACK PositionDialog(HWND window,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR choice) {
+    if(msg==WM_APP+42) {
+        auto point=DialogCenter(window);
+        SetWindowPos(window,nullptr,point.x,point.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        if(choice) SetTimer(window,id,100,nullptr);
+        return 0;
+    }
+    if(msg==WM_TIMER && wp==id && choice) {
+        KillTimer(window,id);
+        RECT actual{}; GetWindowRect(window,&actual);
+        auto expected=DialogCenter(window);
+        dialogsCentered &= IsWindowVisible(window) && actual.left==expected.x && actual.top==expected.y;
+        ++measuredDialogs;
+        PostMessageW(window,TDM_CLICK_BUTTON,choice,0);
+        return 0;
+    }
+    if(msg==WM_NCDESTROY) RemoveWindowSubclass(window,PositionDialog,id);
+    return DefSubclassProc(window,msg,wp,lp);
+}
+HRESULT CALLBACK DialogReady(HWND window,UINT notification,WPARAM,LPARAM,LONG_PTR choice) {
+    if(notification==TDN_CREATED) {
+        if(SetWindowSubclass(window,PositionDialog,0x504243,choice))
+            PostMessageW(window,WM_APP+42,0,0);
+        else if(choice) PostMessageW(window,TDM_CLICK_BUTTON,choice,0);
+    }
+    return S_OK;
 }
 #ifndef PBC_STORE
 void UpdateNotice(const wchar_t* text,bool error=false) {
@@ -97,10 +129,8 @@ void UpdateNotice(const wchar_t* text,bool error=false) {
     dialog.pszWindowTitle=L"PBC updates"; dialog.pszContent=text;
     dialog.pszMainIcon=error ? TD_WARNING_ICON : TD_INFORMATION_ICON;
     dialog.dwCommonButtons=TDCBF_OK_BUTTON;
-    dialog.pfCallback=[](HWND window,UINT msg,WPARAM,LPARAM,LONG_PTR)->HRESULT {
-        if(msg==TDN_CREATED) CenterDialog(window);
-        return S_OK;
-    };
+    dialog.pfCallback=DialogReady;
+    dialog.lpCallbackData=isolated ? IDOK : 0;
     TaskDialogIndirect(&dialog,nullptr,nullptr,nullptr);
 }
 #endif
@@ -116,16 +146,10 @@ bool ConfirmExit(bool install=false) {
     dialog.cbSize=sizeof(dialog); dialog.hwndParent=panel;
     dialog.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;
     dialog.pszWindowTitle=L"Personal Broadcast Controller";
-    dialog.pszMainInstruction=install ? L"Stop broadcasting and open the verified update installer?" : L"Exit PBC and stop broadcasting?";
+    dialog.pszMainInstruction=install ? L"Stop broadcasting, install the update and restart PBC?" : L"Exit PBC and stop broadcasting?";
     dialog.cButtons=2; dialog.pButtons=buttons; dialog.nDefaultButton=IDCANCEL;
     dialog.lpCallbackData=isolated ? exitTestChoice : 0;
-    dialog.pfCallback=[](HWND window,UINT notification,WPARAM,LPARAM,LONG_PTR choice)->HRESULT {
-        if(notification==TDN_CREATED) {
-            CenterDialog(window);
-            if(choice) PostMessageW(window,TDM_CLICK_BUTTON,static_cast<WPARAM>(choice),0);
-        }
-        return S_OK;
-    };
+    dialog.pfCallback=DialogReady;
     int choice=IDCANCEL;
     HRESULT result=TaskDialogIndirect(&dialog,&choice,nullptr,nullptr);
     exitDialogOpen=false;
@@ -200,7 +224,18 @@ void UpdateTray(bool add=false,bool notify=false) {
 bool statusAttention=false;
 void Status(std::wstring const& text,bool attention=false) {
     statusAttention=attention;
+    auto oldFrame=statusFrame;
+    RECT bounds{0,0,956,0};
+    auto dc=GetDC(panel);
+    auto previous=SelectObject(dc,uiFont);
+    DrawTextW(dc,text.c_str(),-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+    SelectObject(dc,previous); ReleaseDC(panel,dc);
+    auto height=std::clamp<LONG>(bounds.bottom,20,42);
+    statusFrame.top=83-(height+12)/2;
+    statusFrame.bottom=statusFrame.top+height+12;
+    MoveWindow(statusLabel,37,statusFrame.top+6,956,height,TRUE);
     SetWindowTextW(statusLabel,text.c_str());
+    InvalidateRect(panel,&oldFrame,TRUE);
     InvalidateRect(panel,&statusFrame,FALSE);
     SetWindowTextW(GetDlgItem(panel,101),swapchain ? L"Stop output" : L"Start output");
     EnableWindow(GetDlgItem(panel,103),swapchain && !holding);
@@ -1278,7 +1313,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         statusLabel=Control(L"STATIC",L"Choose your HDMI output and a source to begin. Audio stays with your existing setup.",SS_NOPREFIX,37,63,956,42,0);
 
         caption(L"What to share:",24,121,600,headingFont);
-        caption(L"Type to filter available sources",24,145,600,hintFont);
+        caption(L"Choose from screens or application windows",24,145,600,hintFont);
         sourcesBox=Control(L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_VSCROLL,24,170,428,320,109);
         Control(L"BUTTON",L"Rescan for sources",0,462,168,162,30,104);
         caption(L"Where to display it:",656,121,350,headingFont);
@@ -1288,6 +1323,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         Control(L"BUTTON",L"Holding screen",BS_OWNERDRAW,330,210,294,44,103);
         Control(L"BUTTON",L"Start output",BS_OWNERDRAW,656,210,350,44,101);
 
+        auto note=Control(L"STATIC",L"Note: Some application windows might not keep sharing while minimized or in the background.",
+            SS_NOPREFIX,24,previewRect.bottom+12,600,50,0);
+        SendMessageW(note,WM_SETFONT,reinterpret_cast<WPARAM>(hintFont),TRUE);
         caption(L"Holding screen setup:",656,267,350,headingFont);
         caption(L"Choose a holding screen image:",656,294,350,uiFont);
         auto imageName=preferences.holdingImage.empty() ? L"Default background" : std::filesystem::path(preferences.holdingImage).filename().wstring();
@@ -1353,8 +1391,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             Require(IsWindowVisible(panel) && !IsIconic(panel),L"Tray click did not restore a minimized panel.");
             SendMessageW(panel,WM_COMMAND,119,0);
             Require(!IsWindowVisible(panel),L"Minimize button did not hide the panel.");
+            Status(L"Short status.");
+            auto shortHeight=statusFrame.bottom-statusFrame.top;
+            Status(L"Two lines\nSecond line");
+            Require(statusFrame.bottom-statusFrame.top>shortHeight,L"Status border did not fit wrapped text.");
             exitTestChoice=IDCANCEL;
 #ifndef PBC_STORE
+            UpdateNotice(L"Checking dialog position.");
             updateEligible=true; preferences.autoUpdate=false;
             SendMessageW(updateBox,BM_CLICK,0,0);
             Require(preferences.autoUpdate && SendMessageW(updateBox,BM_GETCHECK,0,0)==BST_CHECKED,L"Automatic checks checkbox failed.");
@@ -1378,6 +1421,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             Require(IsWindow(panel) && IsWindowVisible(panel),L"Cancel from panel exit did not preserve the panel.");
             exitTestChoice=IDYES;
             SendMessageW(panel,WM_COMMAND,105,0);
+            Require(dialogsCentered && measuredDialogs>=3,L"Dialog was not centered after layout.");
             Require(!IsWindow(panel),L"Confirmed exit did not destroy the panel.");
 #ifndef PBC_STORE
             Require(!updates::requestedInstall,L"Ordinary exit queued an update.");
@@ -1393,6 +1437,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             updateEligible=updates::installed();
             ShowWindow(updateBox,updateEligible ? SW_SHOW : SW_HIDE);
             if(updateEligible) {
+                if(std::wstring(command)==L"--updated") {
+                    NOTIFYICONDATAW info{}; info.cbSize=sizeof(info); info.hWnd=panel; info.uID=1;
+                    info.uFlags=NIF_INFO; info.dwInfoFlags=NIIF_INFO;
+                    wcscpy_s(info.szInfoTitle,L"PBC updated successfully");
+                    wcscpy_s(info.szInfo,L"Personal Broadcast Controller " PBC_VERSION_TEXT L" is running.");
+                    Shell_NotifyIconW(NIM_MODIFY,&info);
+                }
                 SetTimer(panel,4,6*60*60*1000,nullptr);
                 if(preferences.autoUpdate) updates::start(panel,updates::Action::automatic);
             }

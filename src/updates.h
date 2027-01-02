@@ -137,7 +137,7 @@ inline bool launch(Release const& r) noexcept {
         require(bool(lock) && std::filesystem::file_size(file)<=32*1024*1024);
         std::ifstream f(file,std::ios::binary);
         checkHash(Bytes(std::istreambuf_iterator<char>(f),{}),r);
-        std::wstring cmd=L"\""+file.wstring()+L"\" /NORESTART";
+        std::wstring cmd=L"\""+file.wstring()+L"\" /VERYSILENT /NORESTART /PBCUPDATE=1 /DIR=\""+std::filesystem::path(ExecutablePath()).parent_path().wstring()+L"\"";
         STARTUPINFOW si{}; si.cb=sizeof(si); PROCESS_INFORMATION pi{};
         if(!CreateProcessW(file.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi)) return false;
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
