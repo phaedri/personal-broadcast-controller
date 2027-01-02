@@ -1293,7 +1293,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         warningIcon=DisplayIcon(true); holdingIcon=DisplayIcon(false);
         WNDCLASSW wc{}; wc.hIcon=appIcon; wc.hInstance=instance; wc.lpfnWndProc=Procedure; wc.lpszClassName=L"PersonalBroadcastController";
         wc.hCursor=LoadCursor(nullptr,IDC_ARROW); wc.hbrBackground=background; RegisterClassW(&wc);
-        panel=CreateWindowW(wc.lpszClassName,L"Personal Broadcast Controller",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
+        panel=CreateWindowW(wc.lpszClassName,L"Personal Broadcast Controller  v" PBC_VERSION_TEXT,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
             CW_USEDEFAULT,CW_USEDEFAULT,1060,810,nullptr,nullptr,instance,nullptr);
         output=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,wc.lpszClassName,L"Broadcast output",WS_POPUP,0,0,640,360,nullptr,nullptr,instance,nullptr);
         if(std::wstring(command)!=L"--inspect-ui") SetWindowDisplayAffinity(panel,WDA_EXCLUDEFROMCAPTURE);
@@ -1382,6 +1382,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         if(!hotkey) Status(L"Your holding hotkey is unavailable. Choose another shortcut or use the Holding screen button.",true);
         if(std::wstring(command)==L"--smoke-test") { SmokeTest(instance); return 0; }
         if(std::wstring(command)==L"--tray-test") {
+            Require(WindowText(panel)==L"Personal Broadcast Controller  v" PBC_VERSION_TEXT,L"Incorrect version in title bar.");
             Require(trayAdded && !IsWindowVisible(panel),L"Start-in-tray did not start hidden with a tray icon.");
             SendMessageW(panel,TrayMessage,0,WM_LBUTTONUP);
             Require(IsWindowVisible(panel) && !IsIconic(panel),L"Tray click did not restore the panel.");

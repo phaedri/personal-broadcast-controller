@@ -3,7 +3,7 @@
 PBC sends one window or screen to an extended HDMI display on Windows 11 x64.
 It uses Windows Graphics Capture and Direct3D 11. Audio stays on your existing route.
 
-[Download from the Office of Practical Technomancy at the Church of Divine Apathy Official Site](https://opt.divineapathy.com/) · [Source for 0.1.7](https://github.com/phaedri/personal-broadcast-controller/tree/v0.1.7)
+[Download from the Office of Practical Technomancy at the Church of Divine Apathy Official Site](https://opt.divineapathy.com/) · [Source for 0.1.8](https://github.com/phaedri/personal-broadcast-controller/tree/v0.1.8)
 
 ## Use
 
