@@ -138,16 +138,21 @@ void UpdateNotice(const wchar_t* text,bool error=false) {
 // Used only by isolated UI tests to exercise the real modal dialog.
 int exitTestChoice=0;
 bool exitDialogOpen=false;
-bool ConfirmExit(bool install=false) {
+bool ConfirmExit(std::wstring version={}) {
     if(exitDialogOpen) return false;
     exitDialogOpen=true;
-    const TASKDIALOG_BUTTON buttons[]={{IDCANCEL,L"Cancel"},{IDYES,install ? L"Exit and update" : L"Exit"}};
+    bool install=!version.empty();
+    const TASKDIALOG_BUTTON buttons[]={{IDCANCEL,L"Cancel"},{IDYES,L"Exit"}};
+    const TASKDIALOG_BUTTON updateButtons[]={{IDYES,L"Install update now"},{IDCANCEL,L"I'll update later"}};
+    auto title=L"PBC "+version+L" is available.";
     TASKDIALOGCONFIG dialog{};
     dialog.cbSize=sizeof(dialog); dialog.hwndParent=panel;
     dialog.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;
     dialog.pszWindowTitle=L"Personal Broadcast Controller";
-    dialog.pszMainInstruction=install ? L"Stop broadcasting, install the update and restart PBC?" : L"Exit PBC and stop broadcasting?";
-    dialog.cButtons=2; dialog.pButtons=buttons; dialog.nDefaultButton=IDCANCEL;
+    dialog.pszMainInstruction=install ? title.c_str() : L"Exit PBC and stop broadcasting?";
+    if(install) dialog.pszContent=L"After the download is verified, PBC will stop broadcasting, install the update and restart.";
+    dialog.cButtons=2; dialog.pButtons=install ? updateButtons : buttons;
+    dialog.nDefaultButton=install ? IDYES : IDCANCEL;
     dialog.lpCallbackData=isolated ? exitTestChoice : 0;
     dialog.pfCallback=DialogReady;
     int choice=IDCANCEL;
@@ -587,7 +592,7 @@ HMENU CreateTrayMenu() {
         AppendMenuW(menu,MF_STRING|(preferences.autoUpdate ? MF_CHECKED : 0),120,L"Check automatically for updates");
         if(!updates::available.tag.empty()) {
             auto label=updates::operation==updates::Action::download ? std::wstring(L"Downloading update…") :
-                L"Update available! Download "+updates::available.tag+L"…";
+                L"Update available! Install "+updates::available.tag+L"…";
             AppendMenuW(menu,MF_STRING|(updates::operation ? MF_GRAYED : 0),122,label.c_str());
         }
         AppendMenuW(menu,MF_STRING|(updates::operation ? MF_GRAYED : 0),121,
@@ -905,7 +910,10 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 }
                 break;
             case 121: if(updateEligible) updates::start(panel,updates::Action::manual); break;
-            case 122: if(updateEligible) updates::start(panel,updates::Action::download); break;
+            case 122:
+                if(updateEligible && !updates::operation && !updates::available.tag.empty() && ConfirmExit(updates::available.tag))
+                    updates::start(panel,updates::Action::download);
+                break;
 #endif
             case 116: ChooseHoldingImage(); break;
             case 117: ChooseHoldingImage(true); break;
@@ -923,18 +931,18 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 return 0;
             }
             if(result->action==updates::Action::download) {
-                if(ConfirmExit(true)) {
-                    updates::requestedInstall=result->release;
-                    DestroyWindow(panel);
-                }
+                updates::requestedInstall=result->release;
+                DestroyWindow(panel);
                 return 0;
             }
             bool newer=updates::newer(result->release);
             bool announce=newer && updates::available.tag!=result->release.tag;
             updates::available=newer ? result->release : updates::Release{};
             UpdateTray(false,automatic && announce && !isolated);
-            if(!automatic) UpdateNotice(newer ? L"Update available! Right-click the tray icon and select the update to download it." :
-                L"You have the latest version.");
+            if(!automatic) {
+                if(newer) SendMessageW(panel,WM_COMMAND,122,0);
+                else UpdateNotice(L"You have the latest version.");
+            }
             return 0;
         }
 #endif
@@ -1411,9 +1419,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             wchar_t label[128]{};
             GetMenuStringW(menu,122,label,128,MF_BYCOMMAND); DestroyMenu(menu);
             Require(wcsstr(label,L"99.0.0") && !updates::requestedInstall,L"Available update not shown safely.");
-            updates::mailbox->completed=updates::Result{updates::Action::download,updates::available,true};
+            updates::mailbox->completed=updates::Result{updates::Action::manual,updates::available,true};
             SendMessageW(panel,updates::message,0,0);
-            Require(IsWindow(panel) && !updates::requestedInstall,L"Canceled update queued installation.");
+            Require(IsWindow(panel) && !updates::operation && !updates::requestedInstall && !updates::available.tag.empty(),L"Deferral lost or installed the update.");
+            exitTestChoice=IDYES;
+            Require(ConfirmExit(updates::available.tag),L"Primary update button did not accept.");
+            exitTestChoice=IDCANCEL;
 #endif
             SendMessageW(panel,WM_COMMAND,105,0);
             Require(IsWindow(panel),L"Cancel from tray exit destroyed the panel.");

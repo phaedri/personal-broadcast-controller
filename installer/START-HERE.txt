@@ -19,4 +19,4 @@ This build is for Windows 11 x64-compatible PCs. It is unsigned. First try it of
 TRAY HOLDING TOGGLE
 Check Holding screen in the tray menu to pause the current source; uncheck it to resume that same source, even after changing the picker. A missing paused source stays on the holding screen instead of switching to another source. The holding shortcut toggles the same pause and resume. The panel Holding screen button only pauses.
 
-Right-click the tray icon to check for updates. In Preferences, enable automatic checks at launch and every six hours. Select Update available to download, then confirm Exit and update to install silently and restart PBC with your saved startup preferences. Ordinary exits never install updates.
+Right-click the tray icon to check for updates. In Preferences, enable automatic checks at launch and every six hours. Choose Install update now to download and verify the installer, stop broadcasting and restart PBC with your saved startup preferences. Choose I'll update later to keep the update available in the tray. Ordinary exits never install updates.

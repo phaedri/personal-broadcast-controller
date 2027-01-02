@@ -3,7 +3,7 @@
 PBC sends one window or screen to an extended HDMI display on Windows 11 x64.
 It uses Windows Graphics Capture and Direct3D 11. Audio stays on your existing route.
 
-[Download from the Office of Practical Technomancy at the Church of Divine Apathy Official Site](https://opt.divineapathy.com/) · [Source for 0.1.8](https://github.com/phaedri/personal-broadcast-controller/tree/v0.1.8)
+[Download from the Office of Practical Technomancy at the Church of Divine Apathy Official Site](https://opt.divineapathy.com/) · [Source for 0.1.9](https://github.com/phaedri/personal-broadcast-controller/tree/v0.1.9)
 
 ## Use
 
@@ -45,7 +45,7 @@ The Store build runs as a full-trust desktop app for Win32 window enumeration, g
 
 ## Privacy
 
-Capture frames stay on the PC and are rendered to the selected display. PBC saves settings locally, including selected display identifiers, app path and window title. The direct installer offers manual and opt-in automatic HTTPS update checks against www.churchofdivineapathy.com. Enable **Automatically check for updates** in Preferences or the tray menu. Automatic checks run at launch and every six hours when enabled. A notification and tray menu item announce new versions. Choose the update to download it, then confirm **Exit and update** to install silently and restart PBC with your saved startup preferences. Ordinary exits never install updates. Update requests do not contain capture frames or saved selections. The host receives standard connection information such as the IP address.
+Capture frames stay on the PC and are rendered to the selected display. PBC saves settings locally, including selected display identifiers, app path and window title. The direct installer offers manual and opt-in automatic HTTPS update checks against www.churchofdivineapathy.com. Enable **Automatically check for updates** in Preferences or the tray menu. Automatic checks run at launch and every six hours when enabled. A notification and tray menu item announce new versions. Choose Install update now to download and verify the installer, stop broadcasting and restart PBC with your saved startup preferences. Choose I'll update later to keep the update available in the tray. Ordinary exits never install updates. Update requests do not contain capture frames or saved selections. The host receives standard connection information such as the IP address.
 
 ## License
 
