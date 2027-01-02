@@ -71,7 +71,15 @@ Filename: "{app}\PersonalBroadcastController.exe"; Description: "Open {#DisplayN
 
 [Code]
 var
-  RemovePreferences: Boolean;
+  RemovePreferences, Updating: Boolean;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and Updating then begin
+    WizardForm.FinishedHeadingLabel.Caption := 'PBC updated successfully';
+    WizardForm.FinishedLabel.Caption := 'Personal Broadcast Controller {#AppVersion} is installed and ready to use.';
+  end;
+end;
 
 function InstalledStartupCommand: String;
 begin
@@ -97,6 +105,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Command: String;
 begin
+  if CurStep = ssInstall then
+    Updating := FileExists(ExpandConstant('{app}\PersonalBroadcastController.exe'));
   if CurStep = ssPostInstall then begin
     { Preserve an existing opt-in, including migration from a portable build.
       Never enable Windows startup if no PBC startup command exists. }

@@ -39,13 +39,13 @@ using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 struct Monitor { HMONITOR handle; RECT rect; std::wstring name; bool primary; std::wstring id; };
 struct Source { HWND window{}; HMONITOR monitor{}; std::wstring name, id, title; };
 HWND panel{}, output{}, sourcesBox{}, outputsBox{}, statusLabel{};
-HWND searchBox{}, stateLabel{}, preferenceLabel{}, autoBox{}, cursorBox{}, framingBox{}, hotkeyBox{};
+HWND updateBox{}, preferenceLabel{}, autoBox{}, cursorBox{}, framingBox{}, hotkeyBox{};
 HWND launchBox{}, trayBox{}, imageLabel{};
-HICON appIcon{}, activeIcon{}, warningIcon{}, inactiveIcon{};
+HICON appIcon{}, activeIcon{}, warningIcon{}, holdingIcon{}, inactiveIcon{};
 bool trayAdded=false, outputIssue=false, holdingImageFailed=false, saveFlash=false;
 UINT taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
 unsigned saveSequence=0;
-HFONT uiFont{}, titleFont{}, stateFont{};
+HFONT uiFont{}, titleFont{}, headingFont{}, hintFont{};
 HBRUSH background=CreateSolidBrush(RGB(245,247,251));
 Preferences preferences;
 PreferenceStore preferenceStore;
@@ -82,6 +82,29 @@ ULONGLONG lastFrame{};
 unsigned renderedFrames{};
 constexpr UINT TrayMessage=WM_APP+1;
 
+void CenterDialog(HWND window) {
+    MONITORINFO monitor{}; monitor.cbSize=sizeof(monitor);
+    RECT r{};
+    if(!GetMonitorInfoW(MonitorFromWindow(panel,MONITOR_DEFAULTTOPRIMARY),&monitor) || !GetWindowRect(window,&r)) return;
+    auto area=monitor.rcWork;
+    SetWindowPos(window,nullptr,(area.left+area.right-r.right+r.left)/2,
+        (area.top+area.bottom-r.bottom+r.top)/2,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+}
+#ifndef PBC_STORE
+void UpdateNotice(const wchar_t* text,bool error=false) {
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize=sizeof(dialog); dialog.hwndParent=panel;
+    dialog.pszWindowTitle=L"PBC updates"; dialog.pszContent=text;
+    dialog.pszMainIcon=error ? TD_WARNING_ICON : TD_INFORMATION_ICON;
+    dialog.dwCommonButtons=TDCBF_OK_BUTTON;
+    dialog.pfCallback=[](HWND window,UINT msg,WPARAM,LPARAM,LONG_PTR)->HRESULT {
+        if(msg==TDN_CREATED) CenterDialog(window);
+        return S_OK;
+    };
+    TaskDialogIndirect(&dialog,nullptr,nullptr,nullptr);
+}
+#endif
+
 // Used only by isolated UI tests to exercise the real modal dialog.
 int exitTestChoice=0;
 bool exitDialogOpen=false;
@@ -91,17 +114,18 @@ bool ConfirmExit(bool install=false) {
     const TASKDIALOG_BUTTON buttons[]={{IDCANCEL,L"Cancel"},{IDYES,install ? L"Exit and update" : L"Exit"}};
     TASKDIALOGCONFIG dialog{};
     dialog.cbSize=sizeof(dialog); dialog.hwndParent=panel;
-    dialog.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW;
+    dialog.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION;
     dialog.pszWindowTitle=L"Personal Broadcast Controller";
     dialog.pszMainInstruction=install ? L"Stop broadcasting and open the verified update installer?" : L"Exit PBC and stop broadcasting?";
     dialog.cButtons=2; dialog.pButtons=buttons; dialog.nDefaultButton=IDCANCEL;
-    if(isolated && exitTestChoice) {
-        dialog.lpCallbackData=exitTestChoice;
-        dialog.pfCallback=[](HWND window,UINT notification,WPARAM,LPARAM,LONG_PTR choice)->HRESULT {
-            if(notification==TDN_CREATED) PostMessageW(window,TDM_CLICK_BUTTON,static_cast<WPARAM>(choice),0);
-            return S_OK;
-        };
-    }
+    dialog.lpCallbackData=isolated ? exitTestChoice : 0;
+    dialog.pfCallback=[](HWND window,UINT notification,WPARAM,LPARAM,LONG_PTR choice)->HRESULT {
+        if(notification==TDN_CREATED) {
+            CenterDialog(window);
+            if(choice) PostMessageW(window,TDM_CLICK_BUTTON,static_cast<WPARAM>(choice),0);
+        }
+        return S_OK;
+    };
     int choice=IDCANCEL;
     HRESULT result=TaskDialogIndirect(&dialog,&choice,nullptr,nullptr);
     exitDialogOpen=false;
@@ -115,13 +139,48 @@ void EndStartup() {
     startupDeadline=0; startupLive=false; startupWarning=false;
     KillTimer(panel,3);
 }
-HICON CurrentTrayIcon() { return startupWarning ? warningIcon : !swapchain ? inactiveIcon : (outputIssue || (!holding && sourceMinimized) || (holding && holdingImageFailed) ? warningIcon : activeIcon); }
+// Paint just the monitor face, retaining the original pixel-art case and LED.
+HICON DisplayIcon(bool warning) {
+    int w=GetSystemMetrics(SM_CXSMICON), h=GetSystemMetrics(SM_CYSMICON);
+    BITMAPINFO info{}; auto& header=info.bmiHeader;
+    header.biSize=sizeof(header); header.biWidth=w; header.biHeight=-h;
+    header.biPlanes=1; header.biBitCount=32;
+    void* pixels=nullptr;
+    auto dc=CreateCompatibleDC(nullptr);
+    auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    HICON icon=nullptr;
+    if(bitmap && dc) {
+        auto old=SelectObject(dc,bitmap);
+        DrawIconEx(dc,0,0,inactiveIcon,w,h,0,nullptr,DI_NORMAL);
+        GdiFlush();
+        for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
+            int u=(2*x+1)*14/w, v=(2*y+1)*14/h;
+            if(u<4 || u>=24 || v<4 || v>=20) continue;
+            bool mark=warning && u>=12 && u<16 && ((v>=5 && v<13) || (v>=15 && v<18));
+            static_cast<DWORD*>(pixels)[y*w+x]=mark ? 0xff200909 : warning ? 0xffff4646 : 0xffffd335;
+        }
+        SelectObject(dc,old);
+        ICONINFO data{}; data.fIcon=TRUE; data.hbmColor=bitmap; data.hbmMask=CreateBitmap(w,h,1,1,nullptr);
+        icon=CreateIconIndirect(&data);
+        DeleteObject(data.hbmMask);
+    }
+    DeleteObject(bitmap); DeleteDC(dc);
+    return icon ? icon : inactiveIcon;
+}
+HICON CurrentTrayIcon() {
+    if(startupWarning && startupDeadline) return swapchain ? holdingIcon : inactiveIcon;
+    if(startupWarning || outputIssue || (swapchain && (holding ? holdingImageFailed : sourceMinimized))) return warningIcon;
+    return !swapchain ? inactiveIcon : holding ? holdingIcon : activeIcon;
+}
+RECT statusFrame{24,57,1006,110};
+constexpr RECT previewRect{24,270,624,608};
 void UpdateTray(bool add=false,bool notify=false) {
     if(!panel) return;
     NOTIFYICONDATAW tray{}; tray.cbSize=sizeof(tray); tray.hWnd=panel; tray.uID=1;
     tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP; tray.uCallbackMessage=TrayMessage;
     tray.hIcon=CurrentTrayIcon();
     std::wstring tip=L"PBC · "; tip+=!swapchain ? L"Output inactive" : (CurrentTrayIcon()==warningIcon ? L"Output active · attention needed" : (holding ? L"Holding" : L"Sharing"));
+    if(outputIssue && !swapchain) tip=L"PBC · Attention needed";
     if(startupWarning) tip=startupDeadline ? L"PBC · Auto-broadcast waiting · open for details" : L"PBC · Auto-broadcast stopped · open for details";
 #ifndef PBC_STORE
     if(!updates::available.tag.empty()) {
@@ -138,10 +197,11 @@ void UpdateTray(bool add=false,bool notify=false) {
     wcscpy_s(tray.szTip,tip.c_str());
     if(add || trayAdded) trayAdded=Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY,&tray)!=FALSE;
 }
-void Status(std::wstring const& text) {
+bool statusAttention=false;
+void Status(std::wstring const& text,bool attention=false) {
+    statusAttention=attention;
     SetWindowTextW(statusLabel,text.c_str());
-    SetWindowTextW(stateLabel,!holding ? (sourceMinimized ? L"SHARING · MINIMIZED" : L"SHARING") : (swapchain ? L"HOLDING" : L"READY"));
-    InvalidateRect(stateLabel,nullptr,TRUE);
+    InvalidateRect(panel,&statusFrame,FALSE);
     SetWindowTextW(GetDlgItem(panel,101),swapchain ? L"Stop output" : L"Start output");
     EnableWindow(GetDlgItem(panel,103),swapchain && !holding);
     EnableWindow(outputsBox,!swapchain);
@@ -178,14 +238,23 @@ int UniqueSavedSource() {
     for(size_t i=0;i<sources.size();++i) if(MatchesSaved(sources[i])) { if(found!=-1) return -1; found=static_cast<int>(i); }
     return found;
 }
+bool filtering=false;
 int SourceIndex() {
+    if(SendMessageW(sourcesBox,CB_GETCOUNT,0,0)<=0) return -1;
     auto row=SendMessageW(sourcesBox,CB_GETCURSEL,0,0);
-    if(row<0) return -1;
+    if(row<0) {
+        if(SendMessageW(sourcesBox,CB_GETCOUNT,0,0)!=1 || WindowText(sourcesBox).empty()) return -1;
+        row=0;
+    }
     auto index=SendMessageW(sourcesBox,CB_GETITEMDATA,row,0);
     return index==CB_ERR ? static_cast<int>(row) : static_cast<int>(index);
 }
-void FilterSources() {
-    auto query=WindowText(searchBox);
+void FilterSources(bool typing=false) {
+    if(filtering) return;
+    filtering=true;
+    auto typed=typing ? WindowText(sourcesBox) : std::wstring{};
+    auto caret=SendMessageW(sourcesBox,CB_GETEDITSEL,0,0);
+    auto query=typed;
     std::transform(query.begin(),query.end(),query.begin(),[](wchar_t c){return static_cast<wchar_t>(towlower(c));});
     auto previous=SourceIndex();
     SendMessageW(sourcesBox,CB_RESETCONTENT,0,0);
@@ -198,7 +267,14 @@ void FilterSources() {
         SendMessageW(sourcesBox,CB_SETITEMDATA,row,i);
         if(static_cast<int>(i)==previous) chosen=static_cast<int>(row);
     }
-    SendMessageW(sourcesBox,CB_SETCURSEL,chosen>=0 ? chosen : 0,0);
+    if(typing) {
+        bool show=SendMessageW(sourcesBox,CB_GETCOUNT,0,0)>0;
+        if(show!=bool(SendMessageW(sourcesBox,CB_GETDROPPEDSTATE,0,0)))
+            SendMessageW(sourcesBox,CB_SHOWDROPDOWN,show,0);
+        SetWindowTextW(sourcesBox,typed.c_str());
+        SendMessageW(sourcesBox,CB_SETEDITSEL,0,caret);
+    } else SendMessageW(sourcesBox,CB_SETCURSEL,chosen>=0 ? chosen : 0,0);
+    filtering=false;
 }
 void ReportError(hresult_error const& e) { outputIssue=true; Status(L"Error: " + std::wstring(e.message())); }
 void StopCapture() {
@@ -345,13 +421,12 @@ void Refresh() {
     SendMessageW(sourcesBox,CB_SETCURSEL,remembered>=0 ? remembered : 0,0);
     // Attach source indexes before applying the search filter.
     for(size_t i=0;i<sources.size();++i) SendMessageW(sourcesBox,CB_SETITEMDATA,i,i);
-    FilterSources();
 }
 void StartOutput() {
     auto index=SendMessageW(outputsBox,CB_GETCURSEL,0,0);
-    if(index<0 || static_cast<size_t>(index)>=monitors.size()) { Status(L"Connect an extended secondary display, then refresh."); return; }
+    if(index<0 || static_cast<size_t>(index)>=monitors.size()) { Status(L"Connect an extended secondary display, then rescan for sources.",true); return; }
     auto m=monitors[index];
-    if(m.primary) { Status(L"Choose a secondary display for HDMI output."); return; }
+    if(m.primary) { Status(L"Choose a secondary display for HDMI output.",true); return; }
     Hold();
     hasResumeSource=false;
     context->OMSetRenderTargets(0,nullptr,nullptr);
@@ -375,12 +450,21 @@ void StartOutput() {
         LONG width=static_cast<LONG>(outputWidth*scale),height=static_cast<LONG>(outputHeight*scale);
         DWM_THUMBNAIL_PROPERTIES props{};
         props.dwFlags=DWM_TNP_VISIBLE|DWM_TNP_RECTDESTINATION; props.fVisible=TRUE;
-        props.rcDestination={24+(600-width)/2,150+(338-height)/2,24+(600+width)/2,150+(338+height)/2};
+        props.rcDestination={24+(600-width)/2,previewRect.top+(338-height)/2,24+(600+width)/2,previewRect.top+(338+height)/2};
         DwmUpdateThumbnailProperties(preview,&props);
     }
     preferences.outputId=m.id; SavePreferences();
+    int picked=SourceIndex();
+    Source prior=picked>=0 && static_cast<size_t>(picked)<sources.size() ? sources[picked] : Source{};
     Refresh();
-    Status(L"Output ready. Choose a source and click Share. Display mode is unchanged.");
+    if(!startupDeadline && (prior.window || prior.monitor)) {
+        int match=-1;
+        for(size_t i=0;i<sources.size();++i)
+            if(sources[i].window==prior.window && sources[i].monitor==prior.monitor && sources[i].id==prior.id)
+                match=static_cast<int>(i);
+        SendMessageW(sourcesBox,CB_SETCURSEL,match,0);
+    }
+    Status(L"Output ready. Choose a source and click Share selected. Display mode is unchanged.");
 }
 bool CursorPolicy(int mode,bool windowCapture,bool focused,bool minimized) {
     return mode!=2 && (mode==1 || !windowCapture || (focused && !minimized));
@@ -417,10 +501,10 @@ void SharingStatus() {
 void Share() {
     if(!swapchain) { Status(L"Start the HDMI output first."); return; }
     auto index=SourceIndex();
-    if(index<0 || static_cast<size_t>(index)>=sources.size()) return;
+    if(index<0 || static_cast<size_t>(index)>=sources.size()) { Status(L"Select a matching source to share."); return; }
     auto next=sources[index];
     if(next.monitor==activeOutput || (next.window && !IsWindow(next.window))) {
-        Status(L"That source is unavailable. Refresh and select another."); return;
+        Status(L"That source is unavailable. Rescan for sources and select another.",true); return;
     }
     // Keep the previous picture on the output while the replacement starts.
     StopCapture(); holding=true;
@@ -623,12 +707,12 @@ void ChooseHoldingImage(bool clear=false) {
         if(!GetOpenFileNameW(&dialog)) return;
     }
     try { LoadHoldingImage(file); }
-    catch(hresult_error const& error) { Status(L"Image not changed: "+std::wstring(error.message())); return; }
+    catch(hresult_error const& error) { Status(L"Image not changed: "+std::wstring(error.message()),true); return; }
     preferences.holdingImage=file;
     auto label=preferences.holdingImage.empty() ? L"Default background" : std::filesystem::path(preferences.holdingImage).filename().wstring();
     SetWindowTextW(imageLabel,label.c_str());
     if(holding && swapchain) PresentHolding();
-    SavePreferences(); UpdateTray();
+    SavePreferences(); Status(file[0] ? L"Holding screen image updated." : L"Default holding screen restored.");
 }
 #ifdef PBC_STORE
 bool startupBusy=false;
@@ -701,9 +785,10 @@ void ChangePreference(int id) {
         if(!RegisterHotKey(panel,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,proposed)) {
             RegisterHotKey(panel,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,previous);
             SendMessageW(hotkeyBox,CB_SETCURSEL,VK_F12-previous,0);
-            Status(L"That holding hotkey is in use. Your previous choice was retained."); return;
+            Status(L"That holding hotkey is in use. Your previous choice was retained.",true); return;
         }
         preferences.hotkey=proposed;
+        Status(L"Holding screen shortcut updated.");
     }
     SavePreferences();
 }
@@ -722,12 +807,18 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case WM_CTLCOLORSTATIC: {
             auto dc=reinterpret_cast<HDC>(wp); SetBkMode(dc,TRANSPARENT);
             SetTextColor(dc,reinterpret_cast<HWND>(lp)==preferenceLabel && saveFlash ? RGB(0,125,85) :
-                (reinterpret_cast<HWND>(lp)==stateLabel ? (!holding ? RGB(0,111,92) : RGB(139,82,0)) : RGB(39,51,68)));
+                RGB(39,51,68));
             return reinterpret_cast<LRESULT>(background);
         }
         case WM_PAINT: {
             PAINTSTRUCT paint; auto dc=BeginPaint(panel,&paint);
-            RECT box{24,150,624,488}; auto brush=CreateSolidBrush(RGB(16,25,41));
+            auto icon=CurrentTrayIcon();
+            auto border=CreateSolidBrush(statusAttention || icon==warningIcon ? RGB(204,45,49) : icon==holdingIcon ? RGB(226,170,0) :
+                icon==activeIcon ? RGB(0,148,95) : RGB(162,176,194));
+            auto frame=statusFrame;
+            FrameRect(dc,&frame,border); InflateRect(&frame,-1,-1); FrameRect(dc,&frame,border);
+            DeleteObject(border);
+            RECT box=previewRect; auto brush=CreateSolidBrush(RGB(16,25,41));
             FillRect(dc,&box,brush); DeleteObject(brush);
             SetBkMode(dc,TRANSPARENT); SetTextColor(dc,RGB(184,199,218)); SelectObject(dc,uiFont);
             DrawTextW(dc,L"Your output preview appears here",-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
@@ -745,16 +836,22 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(draw->itemState&ODS_FOCUS) { InflateRect(&rect,-4,-4); DrawFocusRect(draw->hDC,&rect); }
             return TRUE;
         }
+        case WM_APP+31:
+            if(SendMessageW(sourcesBox,CB_GETCURSEL,0,0)>=0) FilterSources();
+            return 0;
         case WM_COMMAND:
             if((LOWORD(wp)>=101 && LOWORD(wp)<=104) || LOWORD(wp)==118 || LOWORD(wp)==110 ||
                (LOWORD(wp)==109 && HIWORD(wp)==EN_CHANGE) ||
                ((reinterpret_cast<HWND>(lp)==sourcesBox || reinterpret_cast<HWND>(lp)==outputsBox) &&
-                (HIWORD(wp)==CBN_DROPDOWN || HIWORD(wp)==CBN_SELCHANGE))) {
+                (HIWORD(wp)==CBN_EDITCHANGE || HIWORD(wp)==CBN_DROPDOWN || HIWORD(wp)==CBN_SELCHANGE))) {
                 bool waiting=startupWarning;
                 EndStartup();
                 if(waiting) Status(L"Automatic retries canceled. Choose an output and source to share manually.");
             }
-            if(LOWORD(wp)==109 && HIWORD(wp)==EN_CHANGE) { FilterSources(); return 0; }
+            if(reinterpret_cast<HWND>(lp)==sourcesBox && !filtering) {
+                if(HIWORD(wp)==CBN_EDITCHANGE) { FilterSources(true); return 0; }
+                if(HIWORD(wp)==CBN_SELENDOK) PostMessageW(panel,WM_APP+31,0,0);
+            }
             if(((LOWORD(wp)==110 || LOWORD(wp)==114 || LOWORD(wp)==115) && HIWORD(wp)==BN_CLICKED) ||
                (LOWORD(wp)>=111 && LOWORD(wp)<=113 && HIWORD(wp)==CBN_SELCHANGE)) { ChangePreference(LOWORD(wp)); return 0; }
             switch(LOWORD(wp)) {
@@ -768,7 +865,8 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 if(updateEligible) {
                     preferences.autoUpdate=!preferences.autoUpdate;
                     if(!SavePreferences()) preferences.autoUpdate=!preferences.autoUpdate;
-                    if(preferences.autoUpdate) updates::start(panel,updates::Action::automatic);
+                    SendMessageW(updateBox,BM_SETCHECK,preferences.autoUpdate ? BST_CHECKED : BST_UNCHECKED,0);
+                    if(preferences.autoUpdate && !isolated) updates::start(panel,updates::Action::automatic);
                 }
                 break;
             case 121: if(updateEligible) updates::start(panel,updates::Action::manual); break;
@@ -786,7 +884,7 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             const bool automatic=result->action==updates::Action::automatic;
             if(automatic && !preferences.autoUpdate) return 0;
             if(!result->success) {
-                if(!automatic) MessageBoxW(panel,L"Could not download or verify the update. Please try again later.",L"PBC updates",MB_OK|MB_ICONWARNING);
+                if(!automatic) UpdateNotice(L"Could not download or verify the update. Please try again later.",true);
                 return 0;
             }
             if(result->action==updates::Action::download) {
@@ -800,8 +898,8 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             bool announce=newer && updates::available.tag!=result->release.tag;
             updates::available=newer ? result->release : updates::Release{};
             UpdateTray(false,automatic && announce && !isolated);
-            if(!automatic) MessageBoxW(panel,newer ? L"Update available! Right-click the tray icon and select the update to download it." :
-                L"You have the latest version.",L"PBC updates",MB_OK|MB_ICONINFORMATION);
+            if(!automatic) UpdateNotice(newer ? L"Update available! Right-click the tray icon and select the update to download it." :
+                L"You have the latest version.");
             return 0;
         }
 #endif
@@ -830,7 +928,7 @@ LRESULT CALLBACK Procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 startupLive=false;
                 WaitForStartup(L"Windows displays to settle");
                 SetTimer(panel,3,2000,nullptr);
-            } else { EndStartup(); Status(L"Displays changed. Start the output again."); }
+            } else { EndStartup(); Status(L"Displays changed. Start the output again.",true); }
             return 0;
         case WM_CLOSE: ShowWindow(panel,SW_HIDE); return 0;
         case WM_SIZE: if(wp==SIZE_MINIMIZED && trayAdded) ShowWindow(panel,SW_HIDE); return 0;
@@ -946,7 +1044,7 @@ void SmokeTest(HINSTANCE instance) {
     SendMessageW(outputsBox,CB_RESETCONTENT,0,0); SendMessageW(outputsBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Synthetic output"));
     SendMessageW(outputsBox,CB_SETCURSEL,0,0); StartOutput();
     Require(WindowText(GetDlgItem(panel,101))==L"Stop output" && !IsWindowEnabled(GetDlgItem(panel,103)),L"Active holding output controls are incorrect.");
-    Require(CurrentTrayIcon()==activeIcon,L"Active tray state is incorrect.");
+    Require(CurrentTrayIcon()==holdingIcon && holdingIcon!=inactiveIcon,L"Active tray state is incorrect.");
     LoadHoldingImage((std::filesystem::current_path()/L"img"/L"PBC_app_28.png").wstring());
     Require(holdingWidth==28 && holdingHeight==28 && holdingView,L"Holding image did not decode into a texture.");
     PresentHolding();
@@ -1011,14 +1109,14 @@ void SmokeTest(HINSTANCE instance) {
     Require(holding && !pool && (GetMenuState(menu,118,MF_BYCOMMAND)&MF_CHECKED) && !(GetMenuState(menu,118,MF_BYCOMMAND)&MF_GRAYED),L"Holding tray toggle was not checked and enabled."); DestroyMenu(menu);
     // Change the picker while paused, including after filtering it to another row.
     sources.push_back({second,nullptr,L"Window: Alternate while holding"});
-    SetWindowTextW(searchBox,L"Alternate while holding"); FilterSources();
+    SetWindowTextW(sourcesBox,L"Alternate while holding"); FilterSources(true);
     Require(SourceIndex()==1,L"Test picker did not select the alternate source.");
     before=renderedFrames;
     SendMessageW(panel,WM_COMMAND,118,0); PumpFor(700);
     Require(!holding && selected.window==sample && renderedFrames>before && swapchain.get()==chain,L"Tray resume did not restore the original source independently of the picker.");
     SendMessageW(panel,WM_HOTKEY,1,0);
     Require(holding && !pool && hasResumeSource,L"Shortcut did not pause sharing.");
-    SetWindowTextW(searchBox,L""); FilterSources();
+    SetWindowTextW(sourcesBox,L""); FilterSources();
     SendMessageW(sourcesBox,CB_SETCURSEL,1,0);
     before=renderedFrames;
     SendMessageW(panel,WM_HOTKEY,1,0); PumpFor(700);
@@ -1026,18 +1124,27 @@ void SmokeTest(HINSTANCE instance) {
     // An explicit Share does change the active source; a closed paused source
     // must never be replaced with whatever happens to be in the picker.
     Share(); PumpFor(300); ToggleHolding(); DestroyWindow(second);
-    SetWindowTextW(searchBox,L""); FilterSources(); SendMessageW(sourcesBox,CB_SETCURSEL,0,0);
+    SetWindowTextW(sourcesBox,L""); FilterSources(); SendMessageW(sourcesBox,CB_SETCURSEL,0,0);
     SendMessageW(panel,WM_HOTKEY,1,0);
     Require(holding && !hasResumeSource && !pool,L"A closed paused source incorrectly resumed or fell back to another source.");
     Share(); PumpFor(400);
     sources.resize(1);
     auto sourceList=sources;
     sources={{sample,nullptr,L"Window: Alpha"},{sample,nullptr,L"Window: Beta"}};
-    SetWindowTextW(searchBox,L"bEtA"); FilterSources();
+    FilterSources();
+    COMBOBOXINFO picker{}; picker.cbSize=sizeof(picker);
+    Require(GetComboBoxInfo(sourcesBox,&picker),L"Missing picker edit control.");
+    auto typeQuery=[&](std::wstring const& query) {
+        SetFocus(picker.hwndItem);
+        SendMessageW(picker.hwndItem,EM_SETSEL,0,-1);
+        for(auto ch:query) SendMessageW(picker.hwndItem,WM_CHAR,ch,0);
+        Require(WindowText(picker.hwndItem)==query,L"Source picker lost typed text.");
+    };
+    typeQuery(L"bEtA");
     Require(SendMessageW(sourcesBox,CB_GETCOUNT,0,0)==1 && SourceIndex()==1,L"Source search did not preserve the correct source index.");
-    SetWindowTextW(searchBox,L"no matching source"); FilterSources();
+    typeQuery(L"no matching source");
     Require(SourceIndex()==-1,L"Empty search incorrectly selected a source.");
-    sources=sourceList; SetWindowTextW(searchBox,L""); FilterSources();
+    sources=sourceList; SetWindowTextW(sourcesBox,L""); FilterSources();
     SetWindowPos(sample,nullptr,0,0,520,320,SWP_NOMOVE|SWP_NOZORDER); PumpFor(700);
     Require(captureSize.Width>420 && !holding,L"Capture did not adapt to source resizing.");
     PumpFor(3300); Require(!holding,L"Static content incorrectly triggered holding.");
@@ -1062,14 +1169,14 @@ void SmokeTest(HINSTANCE instance) {
     // Keep the synthetic swap chain while simulating delayed discovery.
     monitors={{activeOutput,{},L"Test",false,preferences.outputId}};
     sources.clear(); FilterSources(); BeginStartup(); TryAutoBroadcast();
-    Require(startupWarning && holding && !pool,L"Missing source did not wait.");
+    Require(startupWarning && CurrentTrayIcon()!=warningIcon && holding && !pool,L"Missing source did not wait.");
     sources={{sample,nullptr,L"Test",preferences.sourceId,preferences.sourceTitle}}; FilterSources();
     before=renderedFrames; TryAutoBroadcast(); PumpFor(700);
     Require(startupLive && !startupWarning && !holding && renderedFrames>before,L"Delayed source did not start sharing.");
     SendMessageW(panel,WM_HOTKEY,1,0);
     Require(!startupDeadline && holding,L"Manual hold did not cancel startup recovery.");
     BeginStartup(); startupDeadline=GetTickCount64(); StartupTick();
-    Require(startupWarning && !startupDeadline && holding,L"Startup timeout did not stop retries.");
+    Require(startupWarning && CurrentTrayIcon()==warningIcon && !startupDeadline && holding,L"Startup timeout did not stop retries.");
     EndStartup(); preferences.autoBroadcast=false; Share(); PumpFor(300);
     DestroyWindow(sample); PumpFor(100); Require(holding && !pool,L"Closing did not stop capture.");
     Require(CurrentTrayIcon()==warningIcon && !IsWindowEnabled(GetDlgItem(panel,103)),L"Source-loss holding state is incorrect.");
@@ -1147,8 +1254,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         try { LoadHoldingImage(preferences.holdingImage); } catch(hresult_error const&) { holdingImageFailed=true; }
         appIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,32,32,LR_DEFAULTCOLOR));
         activeIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(102),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR));
-        warningIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(103),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR));
         inactiveIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(104),IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR));
+        warningIcon=DisplayIcon(true); holdingIcon=DisplayIcon(false);
         WNDCLASSW wc{}; wc.hIcon=appIcon; wc.hInstance=instance; wc.lpfnWndProc=Procedure; wc.lpszClassName=L"PersonalBroadcastController";
         wc.hCursor=LoadCursor(nullptr,IDC_ARROW); wc.hbrBackground=background; RegisterClassW(&wc);
         panel=CreateWindowW(wc.lpszClassName,L"Personal Broadcast Controller",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
@@ -1156,56 +1263,69 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         output=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,wc.lpszClassName,L"Broadcast output",WS_POPUP,0,0,640,360,nullptr,nullptr,instance,nullptr);
         if(std::wstring(command)!=L"--inspect-ui") SetWindowDisplayAffinity(panel,WDA_EXCLUDEFROMCAPTURE);
         uiFont=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-        titleFont=CreateFontW(-28,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-        stateFont=CreateFontW(-19,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-        auto title=Control(L"STATIC",L"Personal Broadcast Controller",0,24,22,600,40,0);
-        SendMessageW(title,WM_SETFONT,reinterpret_cast<WPARAM>(titleFont),TRUE);
-        stateLabel=Control(L"STATIC",L"READY",SS_RIGHT,334,122,290,26,0);
-        SendMessageW(stateLabel,WM_SETFONT,reinterpret_cast<WPARAM>(stateFont),TRUE);
-        statusLabel=Control(L"STATIC",L"Choose your HDMI output and a source to begin. Audio stays with your existing setup.",0,24,76,980,44,0);
-        Control(L"STATIC",L"OUTPUT PREVIEW",0,24,124,260,24,0);
-        Control(L"STATIC",L"HDMI OUTPUT",0,656,124,350,24,0);
-        outputsBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL,656,154,350,280,0);
-        Control(L"BUTTON",L"Start output",BS_OWNERDRAW,656,196,350,42,101);
-        Control(L"STATIC",L"PREFERENCES",0,656,250,350,24,0);
-        Control(L"STATIC",L"Cursor",0,656,278,350,24,0);
-        cursorBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST,656,302,350,160,111);
-        for(auto label:{L"When shared window is focused",L"Always show cursor",L"Never show cursor"}) SendMessageW(cursorBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
-        SendMessageW(cursorBox,CB_SETCURSEL,preferences.cursorMode,0);
-        Control(L"STATIC",L"Framing",0,656,340,350,24,0);
-        framingBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST,656,364,350,160,112);
-        for(auto label:{L"Fit · show everything",L"Fill · crop to the output"}) SendMessageW(framingBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
-        SendMessageW(framingBox,CB_SETCURSEL,preferences.framing,0);
-        Control(L"STATIC",L"Holding-screen shortcut",0,656,402,350,24,0);
-        hotkeyBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST,656,426,350,160,113);
-        for(auto label:{L"Ctrl + Alt + F12",L"Ctrl + Alt + F11",L"Ctrl + Alt + F10"}) SendMessageW(hotkeyBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
-        SendMessageW(hotkeyBox,CB_SETCURSEL,VK_F12-preferences.hotkey,0);
-        autoBox=Control(L"BUTTON",L"Broadcast automatically when app opens",BS_AUTOCHECKBOX|BS_MULTILINE,656,464,350,38,110);
-        SendMessageW(autoBox,BM_SETCHECK,preferences.autoBroadcast ? BST_CHECKED : BST_UNCHECKED,0);
-        launchBox=Control(L"BUTTON",L"Launch with Windows",BS_AUTOCHECKBOX,656,504,350,28,114);
-        SendMessageW(launchBox,BM_SETCHECK,preferences.launchWithWindows ? BST_CHECKED : BST_UNCHECKED,0);
-        trayBox=Control(L"BUTTON",L"Start minimized to system tray",BS_AUTOCHECKBOX,656,536,350,28,115);
-        SendMessageW(trayBox,BM_SETCHECK,preferences.startInTray ? BST_CHECKED : BST_UNCHECKED,0);
-        Control(L"STATIC",L"HOLDING SCREEN IMAGE",0,656,582,350,24,0);
+        auto font=[](int size,int weight,bool italic,const wchar_t* family=L"Segoe UI") {
+            return CreateFontW(-size,0,0,0,weight,italic,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,family);
+        };
+        titleFont=font(30,FW_BOLD,false,L"Georgia");
+        headingFont=font(17,FW_BOLD,false);
+        hintFont=font(15,FW_NORMAL,true);
+        auto caption=[](const wchar_t* text,int x,int y,int width,HFONT face) {
+            auto item=Control(L"STATIC",text,SS_NOPREFIX,x,y,width,face==titleFont ? 39 : 23,0);
+            SendMessageW(item,WM_SETFONT,reinterpret_cast<WPARAM>(face),TRUE);
+        };
+        caption(L"Personal Broadcast Controller",24,12,970,titleFont);
+        statusLabel=Control(L"STATIC",L"Choose your HDMI output and a source to begin. Audio stays with your existing setup.",SS_NOPREFIX,37,63,956,42,0);
+
+        caption(L"What to share:",24,121,600,headingFont);
+        caption(L"Type to filter available sources",24,145,600,hintFont);
+        sourcesBox=Control(L"COMBOBOX",L"",CBS_DROPDOWN|CBS_AUTOHSCROLL|WS_VSCROLL,24,170,428,320,109);
+        Control(L"BUTTON",L"Rescan for sources",0,462,168,162,30,104);
+        caption(L"Where to display it:",656,121,350,headingFont);
+        caption(L"Choose the device that should receive your signal",656,145,350,hintFont);
+        outputsBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL,656,170,350,280,0);
+        Control(L"BUTTON",L"Share selected",BS_OWNERDRAW,24,210,294,44,102);
+        Control(L"BUTTON",L"Holding screen",BS_OWNERDRAW,330,210,294,44,103);
+        Control(L"BUTTON",L"Start output",BS_OWNERDRAW,656,210,350,44,101);
+
+        caption(L"Holding screen setup:",656,267,350,headingFont);
+        caption(L"Choose a holding screen image:",656,294,350,uiFont);
         auto imageName=preferences.holdingImage.empty() ? L"Default background" : std::filesystem::path(preferences.holdingImage).filename().wstring();
-        imageLabel=Control(L"STATIC",imageName.c_str(),SS_PATHELLIPSIS,656,612,350,24,0);
-        Control(L"BUTTON",L"Choose image…",0,656,646,218,36,116);
-        Control(L"BUTTON",L"Clear",0,886,646,120,36,117);
-        Control(L"STATIC",L"SOURCE",0,24,510,420,26,0);
-        Control(L"BUTTON",L"Refresh",0,496,588,128,32,104);
-        Control(L"STATIC",L"Type to filter available sources",0,24,536,600,24,0);
-        searchBox=Control(L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL,24,560,600,26,109);
-        SendMessageW(searchBox,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Search windows and screens…"));
-        sourcesBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL,24,592,456,320,0);
-        Control(L"BUTTON",L"Share selected",BS_OWNERDRAW,24,646,288,52,102);
-        Control(L"BUTTON",L"Holding screen",BS_OWNERDRAW,328,646,296,52,103);
-        preferenceLabel=Control(L"STATIC",isolated ? L"Preview mode — preferences are not saved" : (preferenceStore.notice.empty() ? L"Preferences save automatically on this PC" : preferenceStore.notice.c_str()),0,24,728,714,28,0);
-        Control(L"BUTTON",L"Exit",0,750,714,120,38,105);
-        Control(L"BUTTON",L"Minimize",0,886,714,120,38,119);
+        imageLabel=Control(L"STATIC",imageName.c_str(),SS_PATHELLIPSIS|SS_NOPREFIX,656,317,350,22,0);
+        Control(L"BUTTON",L"Choose image…",0,656,344,218,32,116);
+        Control(L"BUTTON",L"Clear",0,886,344,120,32,117);
+        caption(L"Shortcut",656,390,80,uiFont);
+        hotkeyBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST,736,387,270,160,113);
+        for(auto item:{L"Ctrl + Alt + F12",L"Ctrl + Alt + F11",L"Ctrl + Alt + F10"}) SendMessageW(hotkeyBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(item));
+        SendMessageW(hotkeyBox,CB_SETCURSEL,VK_F12-preferences.hotkey,0);
+
+        caption(L"Preferences:",656,429,350,headingFont);
+        caption(L"Cursor",656,463,80,uiFont);
+        cursorBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST,736,460,270,160,111);
+        for(auto item:{L"When shared window is focused",L"Always show cursor",L"Never show cursor"}) SendMessageW(cursorBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(item));
+        SendMessageW(cursorBox,CB_SETCURSEL,preferences.cursorMode,0);
+        caption(L"Framing",656,497,80,uiFont);
+        framingBox=Control(L"COMBOBOX",L"",CBS_DROPDOWNLIST,736,494,270,160,112);
+        for(auto item:{L"Fit · show everything",L"Fill · crop to the output"}) SendMessageW(framingBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(item));
+        SendMessageW(framingBox,CB_SETCURSEL,preferences.framing,0);
+        auto checkbox=[](const wchar_t* text,int y,int id,bool checked) {
+            auto box=Control(L"BUTTON",text,BS_AUTOCHECKBOX,656,y,350,26,id);
+            SendMessageW(box,BM_SETCHECK,checked ? BST_CHECKED : BST_UNCHECKED,0);
+            return box;
+        };
+        autoBox=checkbox(L"Broadcast automatically when app opens",528,110,preferences.autoBroadcast);
+        launchBox=checkbox(L"Launch with Windows",557,114,preferences.launchWithWindows);
+        trayBox=checkbox(L"Start minimized to system tray",586,115,preferences.startInTray);
+#ifndef PBC_STORE
+        updateBox=checkbox(L"Automatically check for updates",615,120,preferences.autoUpdate);
+#endif
+        preferenceLabel=Control(L"STATIC",isolated ? L"Preview mode — preferences are not saved" : (preferenceStore.notice.empty() ? L"Preferences save automatically on this PC" : preferenceStore.notice.c_str()),SS_NOPREFIX,656,651,350,52,0);
+        Control(L"BUTTON",L"Exit",0,24,714,120,38,105);
+        Control(L"BUTTON",L"Minimize to System Tray",0,778,714,228,38,119);
         if(SUCCEEDED(DwmRegisterThumbnail(panel,output,&preview))) {
             DWM_THUMBNAIL_PROPERTIES props{};
             props.dwFlags=DWM_TNP_RECTDESTINATION|DWM_TNP_VISIBLE|DWM_TNP_OPACITY|DWM_TNP_SOURCECLIENTAREAONLY;
-            props.rcDestination={24,150,624,488}; props.fVisible=FALSE; props.opacity=255; props.fSourceClientAreaOnly=TRUE;
+            props.rcDestination=previewRect; props.fVisible=FALSE; props.opacity=255; props.fSourceClientAreaOnly=TRUE;
             DwmUpdateThumbnailProperties(preview,&props);
         }
         if(preferences.x!=CW_USEDEFAULT && preferences.y!=CW_USEDEFAULT) {
@@ -1218,10 +1338,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
         }
         uiReady=true;
         UpdateTray(true);
-        Status(holdingImageFailed ? L"Saved holding image unavailable. Choose another image or clear it." : L"Choose an output and source to begin. Audio stays with your existing setup.");
+        Status(holdingImageFailed ? L"Saved holding image unavailable. Choose another image or clear it." : L"Choose an output and source to begin. Audio stays with your existing setup.",holdingImageFailed);
         bool hotkey=RegisterHotKey(panel,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,preferences.hotkey)!=0;
         Refresh(); SetTimer(panel,1,16,nullptr); if(!preferences.startInTray || !trayAdded) ShowWindow(panel,SW_SHOW);
-        if(!hotkey) Status(L"Your holding hotkey is unavailable. Choose another shortcut or use the Holding screen button.");
+        if(!hotkey) Status(L"Your holding hotkey is unavailable. Choose another shortcut or use the Holding screen button.",true);
         if(std::wstring(command)==L"--smoke-test") { SmokeTest(instance); return 0; }
         if(std::wstring(command)==L"--tray-test") {
             Require(trayAdded && !IsWindowVisible(panel),L"Start-in-tray did not start hidden with a tray icon.");
@@ -1235,7 +1355,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             Require(!IsWindowVisible(panel),L"Minimize button did not hide the panel.");
             exitTestChoice=IDCANCEL;
 #ifndef PBC_STORE
-            updateEligible=true; preferences.autoUpdate=true;
+            updateEligible=true; preferences.autoUpdate=false;
+            SendMessageW(updateBox,BM_CLICK,0,0);
+            Require(preferences.autoUpdate && SendMessageW(updateBox,BM_GETCHECK,0,0)==BST_CHECKED,L"Automatic checks checkbox failed.");
+            SendMessageW(panel,WM_COMMAND,120,0);
+            Require(!preferences.autoUpdate && SendMessageW(updateBox,BM_GETCHECK,0,0)==BST_UNCHECKED,L"Tray setting did not sync.");
+            SendMessageW(updateBox,BM_CLICK,0,0);
             updates::mailbox->completed=updates::Result{updates::Action::automatic,{L"99.0.0",L""},true};
             SendMessageW(panel,updates::message,0,0);
             auto menu=CreateTrayMenu();
@@ -1266,6 +1391,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int) {
             StoreStartup();
 #else
             updateEligible=updates::installed();
+            ShowWindow(updateBox,updateEligible ? SW_SHOW : SW_HIDE);
             if(updateEligible) {
                 SetTimer(panel,4,6*60*60*1000,nullptr);
                 if(preferences.autoUpdate) updates::start(panel,updates::Action::automatic);
